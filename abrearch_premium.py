@@ -10557,17 +10557,35 @@ class VideoBrowserApp(QMainWindow):
         )
         self._refresh_pending_ops_badge()
 
+    def _count_pending_photo_fav_startup(self):
+        """Count legacy startup photo-favorite renames still pending."""
+        try:
+            return len(self._obtener_pending_photo_fav_startup())
+        except Exception:
+            return 0
+
     def _run_startup_deferred_renames(self, trigger="startup"):
         """Run all deferred photo/file rename operations scheduled for startup."""
         c0 = self._pending_ops_counts()
         LOGGER.info(
-            "Deferred ops begin (%s): rwd=%d borrar=%d top=%d meta=%d",
+            "Deferred ops begin (%s): rwd=%d borrar=%d top=%d top_foto=%d meta=%d",
             trigger,
-            c0["rwd"], c0["borrar"], c0["top"], c0["meta"],
+            c0["rwd"], c0["borrar"], c0["top"], c0["top_foto"], c0["meta"],
         )
-        self._retry_persisted_rwd_renames_on_startup()
-        self._retry_photo_fav_renames_on_startup()
-        self._retry_pending_file_ops(trigger=trigger)
+        # Reload DB-backed pending buckets every run to avoid stale in-memory state.
+        self._load_pending_file_ops()
+        try:
+            self._retry_persisted_rwd_renames_on_startup()
+        except Exception:
+            LOGGER.exception("Deferred ops (%s): rwd batch failed", trigger)
+        try:
+            self._retry_photo_fav_renames_on_startup()
+        except Exception:
+            LOGGER.exception("Deferred ops (%s): photo-fav startup batch failed", trigger)
+        try:
+            self._retry_pending_file_ops(trigger=trigger)
+        except Exception:
+            LOGGER.exception("Deferred ops (%s): file-ops batch failed", trigger)
         # Metadata sync can be slow (file I/O per video); run in a background thread
         # so the UI is not blocked at startup.
         t = threading.Thread(
@@ -10579,25 +10597,26 @@ class VideoBrowserApp(QMainWindow):
         self._refresh_pending_ops_badge()
         c1 = self._pending_ops_counts()
         LOGGER.info(
-            "Deferred ops end (%s): rwd=%d borrar=%d top=%d meta=%d (metadata sync in background)",
+            "Deferred ops end (%s): rwd=%d borrar=%d top=%d top_foto=%d meta=%d (metadata sync in background)",
             trigger,
-            c1["rwd"], c1["borrar"], c1["top"], c1["meta"],
+            c1["rwd"], c1["borrar"], c1["top"], c1["top_foto"], c1["meta"],
         )
 
     def _run_pending_ops_now(self):
         """Run startup-deferred operations immediately from UI."""
+        # Reload from DB right before manual execution.
+        self._load_pending_file_ops()
         c0 = self._pending_ops_counts()
-        total0 = c0["rwd"] + c0["borrar"] + c0["top"] + c0["meta"]
+        total0 = c0["rwd"] + c0["borrar"] + c0["top"] + c0["top_foto"] + c0["meta"]
         if total0 <= 0:
-            self._refresh_pending_ops_badge()
-            self._notify("No hay tareas pendientes", 1800)
-            return
+            # Force one execution attempt anyway to avoid false negatives from stale/legacy buckets.
+            LOGGER.info("Manual deferred ops: count=0, forcing one pass")
 
         self._notify("Ejecutando tareas pendientes...", 1800)
         QApplication.processEvents()
         self._run_startup_deferred_renames(trigger="manual_button")
         c1 = self._pending_ops_counts()
-        total1 = c1["rwd"] + c1["borrar"] + c1["top"] + c1["meta"]
+        total1 = c1["rwd"] + c1["borrar"] + c1["top"] + c1["top_foto"] + c1["meta"]
         aplicadas = max(0, total0 - total1)
         self._notify(f"Pendientes ejecutadas: {aplicadas} | restantes: {total1}", 3200)
 
@@ -10609,11 +10628,13 @@ class VideoBrowserApp(QMainWindow):
             n_rwd = 0
         n_del = len(getattr(self, "_pending_delete_paths", set()) or set())
         n_fav = len(getattr(self, "_pending_fav_renames", {}) or {})
+        n_fav_photo = self._count_pending_photo_fav_startup()
         n_meta = len(self._get_pending_metadata_sync_paths())
         return {
             "rwd": int(n_rwd),
             "borrar": int(n_del),
             "top": int(n_fav),
+            "top_foto": int(n_fav_photo),
             "meta": int(n_meta),
         }
 
@@ -10621,7 +10642,7 @@ class VideoBrowserApp(QMainWindow):
         if not hasattr(self, "lbl_pending_ops"):
             return
         c = self._pending_ops_counts()
-        total = c["rwd"] + c["borrar"] + c["top"] + c["meta"]
+        total = c["rwd"] + c["borrar"] + c["top"] + c["top_foto"] + c["meta"]
         if hasattr(self, "btn_run_pending_ops"):
             self.btn_run_pending_ops.setEnabled(total > 0)
         if total <= 0:
@@ -10630,7 +10651,7 @@ class VideoBrowserApp(QMainWindow):
             return
         self.lbl_pending_ops.setText(f"Pendientes inicio: {total}")
         self.lbl_pending_ops.setToolTip(
-            f"rwd: {c['rwd']}  |  borrar: {c['borrar']}  |  top: {c['top']}  |  metadatos: {c['meta']}"
+            f"rwd: {c['rwd']}  |  borrar: {c['borrar']}  |  top: {c['top']}  |  top_foto: {c['top_foto']}  |  metadatos: {c['meta']}"
         )
 
     def _load_pending_file_ops(self):
