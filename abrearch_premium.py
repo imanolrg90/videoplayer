@@ -3593,6 +3593,8 @@ class VideoBrowserApp(QMainWindow):
         self.folder_agg_cache = {}
         self.folder_icon_cache = {}
         self._folder_icon_minute = int(time.time() // 60)
+        self._startup_select_folder = None
+        self._last_stats_map = {}
         self._folder_thumb_ids_cache = None
         self._folder_suggest_count_cache = {}
         # Caches para acelerar el escaneo en HDD: evitan miles de stat()/rglob() repetidos
@@ -5924,7 +5926,7 @@ class VideoBrowserApp(QMainWindow):
             return f"{hh}:{mm:02d}:{ss:02d}"
         return f"{mm}:{ss:02d}"
 
-    def _duration_badge_text(self, ruta: Path):
+    def _duration_badge_text(self, ruta: Path, allow_probe: bool = True):
         ruta_str = str(ruta)
         if not hasattr(self, "_duration_badge_cache"):
             self._duration_badge_cache = {}
@@ -5943,7 +5945,7 @@ class VideoBrowserApp(QMainWindow):
                 if m2:
                     secs = int(m2.group(1))
 
-        if secs is None and self.ffprobe_path:
+        if secs is None and allow_probe and self.ffprobe_path:
             try:
                 cmd = [
                     self.ffprobe_path,
@@ -6042,6 +6044,9 @@ class VideoBrowserApp(QMainWindow):
         if not self._tree_build_queue:
             if self._tree_build_timer and self._tree_build_timer.isActive():
                 self._tree_build_timer.stop()
+            # Si hay una carpeta objetivo de arranque, intenta seleccionarla
+            # cuando el árbol ya terminó de poblarse.
+            self._try_startup_tree_selection()
             self._hide_loading()
             self.statusBar().showMessage("Estructura cargada", 1200)
             return
@@ -7476,6 +7481,36 @@ class VideoBrowserApp(QMainWindow):
 
     # ── Árbol de carpetas ──
 
+    def _find_tree_item_by_path(self, folder_path):
+        if not folder_path or not hasattr(self, "tree"):
+            return None
+        target = str(Path(folder_path)).replace('\\', '/').rstrip('/').lower()
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            if item is None:
+                continue
+            ruta = item.data(0, Qt.ItemDataRole.UserRole)
+            if ruta:
+                item_key = str(ruta).replace('\\', '/').rstrip('/').lower()
+                if item_key == target:
+                    return item
+            for i in range(item.childCount() - 1, -1, -1):
+                stack.append(item.child(i))
+        return None
+
+    def _try_startup_tree_selection(self):
+        target = getattr(self, "_startup_select_folder", None)
+        if not target:
+            return False
+        item = self._find_tree_item_by_path(target)
+        if item is None:
+            return False
+        self.tree.setCurrentItem(item)
+        self.tree.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+        self._startup_select_folder = None
+        return True
+
     def _build_tree(self):
         self._cancel_tree_build()
         self.tree.clear()
@@ -7493,8 +7528,10 @@ class VideoBrowserApp(QMainWindow):
         self.tree.addTopLevelItem(root)
         self.tree.collapseAll()
         root.setExpanded(True)
-        # Inicio tipo dashboard: no seleccionar carpeta automáticamente.
-        self.tree.setCurrentItem(None)
+        # En uso normal iniciamos sin selección (dashboard), pero cuando
+        # hay carpeta objetivo de arranque se fuerza su selección.
+        if not self._try_startup_tree_selection():
+            self.tree.setCurrentItem(None)
         self._tree_build_nodes = 1
         self._tree_build_queue.append((root, self.ruta_raiz, None, 0))
         self.statusBar().showMessage("Cargando estructura...", 0)
@@ -8346,7 +8383,10 @@ class VideoBrowserApp(QMainWindow):
             'reproducciones': 0, 'tiempo_visto_seg': 0,
             'ultima_reproduccion': '', 'favorito': False, 'fue_visto': False,
         }
-        for v in items:
+        self.tabla.setUpdatesEnabled(False)
+        self.tabla.blockSignals(True)
+        self.tabla.setRowCount(len(items))
+        for r, v in enumerate(items):
             ruta_norm = str(v).replace('\\', '/')
             peso_bytes = self._video_size_cache.get(ruta_norm)
             if peso_bytes is None:
@@ -8354,12 +8394,10 @@ class VideoBrowserApp(QMainWindow):
                     peso_bytes = os.path.getsize(v)
                     self._video_size_cache[ruta_norm] = int(peso_bytes)
                 except OSError:
-                    continue
+                    peso_bytes = 0
             stats = stats_map.get(ruta_norm, _stats_default)
             peso_mb = peso_bytes / (1024 * 1024)
             visto = self._item_visto_marcador(v)
-            r = self.tabla.rowCount()
-            self.tabla.insertRow(r)
 
             # Col 0: miniatura
             thumb_item = QTableWidgetItem()
@@ -8369,10 +8407,10 @@ class VideoBrowserApp(QMainWindow):
                 pm = QPixmap()
                 pm.loadFromData(QByteArray(thumb_data))
                 if not pm.isNull():
-                    badge = self._duration_badge_text(v) if v.suffix.lower() in EXTENSIONES_VIDEO else ""
+                    badge = self._duration_badge_text(v, allow_probe=False) if v.suffix.lower() in EXTENSIONES_VIDEO else ""
                     progress_ratio = None
                     if v.suffix.lower() in EXTENSIONES_VIDEO:
-                        dur_secs = self._duration_seconds_cached(v)
+                        dur_secs = self._duration_seconds_cached(v, allow_probe=False)
                         if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
                             progress_ratio = max(
                                 0.0,
@@ -8443,7 +8481,11 @@ class VideoBrowserApp(QMainWindow):
                     if it:
                         it.setForeground(verde)
 
+        self.tabla.blockSignals(False)
+        self.tabla.setUpdatesEnabled(True)
+        self.tabla.viewport().update()
         self.tabla.setSortingEnabled(True)
+        self._last_stats_map = stats_map
         self._apply_table_filter()
         self._refresh_visual_recommendations(items, stats_map, thumbs_map)
         if sin_thumb and self.ffprobe_path:
@@ -8759,12 +8801,12 @@ class VideoBrowserApp(QMainWindow):
                 pm.loadFromData(QByteArray(data))
                 if not pm.isNull():
                     ruta = Path(ruta_str)
-                    badge = self._duration_badge_text(ruta) if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""
+                    badge = self._duration_badge_text(ruta, allow_probe=False) if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""
                     progress_ratio = None
                     if ruta.suffix.lower() in EXTENSIONES_VIDEO:
-                        dur_secs = self._duration_seconds_cached(ruta)
+                        dur_secs = self._duration_seconds_cached(ruta, allow_probe=False)
                         if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
-                            stats = self.db.obtener_stats_video(ruta_str)
+                            stats = getattr(self, "_last_stats_map", {}).get(ruta_str, {})
                             seen_secs = int(stats.get('tiempo_visto_seg', 0) or 0)
                             progress_ratio = max(0.0, min(1.0, float(seen_secs) / float(dur_secs)))
                     item.setIcon(
@@ -8906,8 +8948,13 @@ class VideoBrowserApp(QMainWindow):
         except Exception:
             return []
 
-    def _duration_seconds_cached(self, ruta: Path):
-        txt = self._duration_text(ruta)
+    def _duration_seconds_cached(self, ruta: Path, allow_probe: bool = True):
+        ruta_str = str(ruta)
+        txt = self.duration_cache.get(ruta_str)
+        if txt is None and allow_probe:
+            txt = self._duration_text(ruta)
+        if txt is None:
+            return 10**9
         m = re.search(r"^(\d+)m\s+(\d+)s$", str(txt).strip())
         if m:
             return int(m.group(1)) * 60 + int(m.group(2))
@@ -8934,8 +8981,8 @@ class VideoBrowserApp(QMainWindow):
             return top[:limit]
 
         if kind == "shorts":
-            shorts = sorted(pool, key=lambda v: self._duration_seconds_cached(v))
-            shorts = [v for v in shorts if self._duration_seconds_cached(v) <= 95] or shorts[: max(limit * 2, 24)]
+            shorts = sorted(pool, key=lambda v: self._duration_seconds_cached(v, allow_probe=False))
+            shorts = [v for v in shorts if self._duration_seconds_cached(v, allow_probe=False) <= 95] or shorts[: max(limit * 2, 24)]
             return shorts[:limit]
 
         unseen = [v for v in pool if not self._is_video_revisado(v)]
@@ -8948,7 +8995,7 @@ class VideoBrowserApp(QMainWindow):
         data = thumbs_map.get(ruta_norm)
         progress_ratio = None
         if watched_seconds is not None:
-            dur_secs = self._duration_seconds_cached(ruta)
+            dur_secs = self._duration_seconds_cached(ruta, allow_probe=False)
             if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
                 progress_ratio = max(0.0, min(1.0, float(watched_seconds) / float(dur_secs)))
         if data:
@@ -8958,7 +9005,7 @@ class VideoBrowserApp(QMainWindow):
                 return self._make_youtube_thumb_icon(
                     pm,
                     size,
-                    badge_text=self._duration_badge_text(ruta),
+                    badge_text=self._duration_badge_text(ruta, allow_probe=False),
                     progress_ratio=progress_ratio,
                 )
         return self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
@@ -9316,7 +9363,7 @@ class VideoBrowserApp(QMainWindow):
             if not ruta.exists() or ruta.suffix.lower() not in EXTENSIONES_VIDEO:
                 continue
             # Determine a random seek position leaving 12s before end.
-            dur_secs = self._duration_seconds_cached(ruta)
+            dur_secs = self._duration_seconds_cached(ruta, allow_probe=True)
             if isinstance(dur_secs, int) and dur_secs > 15 and dur_secs < 10 ** 9:
                 max_start = max(0, dur_secs - 12)
                 seek_s = random.randint(0, max_start)
@@ -9998,8 +10045,8 @@ class VideoBrowserApp(QMainWindow):
                 choice = random.choice(top[: min(len(top), 25)])
 
         elif kind == "shorts":
-            shorts = sorted(pool, key=lambda v: self._duration_seconds_cached(v))
-            shorts = [v for v in shorts if self._duration_seconds_cached(v) <= 95] or shorts[:40]
+            shorts = sorted(pool, key=lambda v: self._duration_seconds_cached(v, allow_probe=False))
+            shorts = [v for v in shorts if self._duration_seconds_cached(v, allow_probe=False) <= 95] or shorts[:40]
             if shorts:
                 choice = random.choice(shorts[: min(len(shorts), 30)])
 
@@ -11821,11 +11868,10 @@ def main():
             def _load_initial_root():
                 w.statusBar().showMessage("Cargando estructura inicial...", 0)
                 w.ruta_raiz = ruta_arg
+                w._startup_select_folder = ruta_arg
                 w.lbl_ruta.setText(str(ruta_arg))
                 w._scan()
                 w._build_tree()
-                # Carpeta cargada, pero mostramos el dashboard de inicio.
-                w._go_to_dashboard()
                 w.mostrar_porcentaje_hashes()
             # Let the window render first; heavy disk scan starts right after.
             QTimer.singleShot(100, _load_initial_root)
