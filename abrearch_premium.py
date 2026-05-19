@@ -4307,6 +4307,10 @@ class VideoBrowserApp(QMainWindow):
         self.btn_run_pending_ops.setToolTip("Ejecuta ahora las operaciones diferidas de inicio")
         self.btn_run_pending_ops.clicked.connect(self._run_pending_ops_now)
         bar.addWidget(self.btn_run_pending_ops)
+        self.btn_view_pending_ops = QPushButton("📋 Ver pendientes")
+        self.btn_view_pending_ops.setToolTip("Muestra el detalle de todas las operaciones pendientes y bloqueadas")
+        self.btn_view_pending_ops.clicked.connect(self._show_pending_ops_dialog)
+        bar.addWidget(self.btn_view_pending_ops)
         root.addLayout(bar)
 
         # -- buscador --
@@ -10626,6 +10630,80 @@ class VideoBrowserApp(QMainWindow):
         total1 = c1["rwd"] + c1["borrar"] + c1["top"] + c1["top_foto"] + c1["meta"]
         aplicadas = max(0, total0 - total1)
         self._notify(f"Pendientes ejecutadas: {aplicadas} | restantes: {total1}", 3200)
+
+    def _build_pending_ops_report(self):
+        """Build a human-readable snapshot of all deferred operations."""
+        self._load_pending_file_ops()
+        try:
+            pending_rwd = list(self.db.obtener_pending_renames())
+        except Exception:
+            pending_rwd = []
+        pending_delete = sorted(getattr(self, "_pending_delete_paths", set()) or set())
+        pending_fav = dict(getattr(self, "_pending_fav_renames", {}) or {})
+        pending_photo_fav = self._obtener_pending_photo_fav_startup()
+        pending_meta = self._get_pending_metadata_sync_paths()
+        pending_meta_fail = self._get_pending_metadata_failures()
+        pending_meta_dead = self._get_pending_metadata_deadletter()
+
+        lines = []
+        lines.append(f"Pendientes inicio (totales): {len(pending_rwd) + len(pending_delete) + len(pending_fav) + len(pending_photo_fav) + len(pending_meta)}")
+        lines.append("")
+
+        lines.append(f"[RWD] Renombrados pendientes: {len(pending_rwd)}")
+        for p in pending_rwd:
+            lines.append(f"  - {p}")
+        lines.append("")
+
+        lines.append(f"[BORRAR] Eliminaciones pendientes: {len(pending_delete)}")
+        for p in pending_delete:
+            lines.append(f"  - {p}")
+        lines.append("")
+
+        lines.append(f"[TOP] Renombrados favorito pendientes: {len(pending_fav)}")
+        for old_p, new_p in sorted(pending_fav.items()):
+            lines.append(f"  - {old_p} -> {new_p}")
+        lines.append("")
+
+        lines.append(f"[TOP_FOTO] Renombrados favorito foto pendientes: {len(pending_photo_fav)}")
+        for row in pending_photo_fav:
+            lines.append(f"  - {row.get('old', '')} -> {row.get('new', '')}")
+        lines.append("")
+
+        lines.append(f"[METADATOS] Sync pendientes: {len(pending_meta)}")
+        for p in pending_meta:
+            tries = int(pending_meta_fail.get(p, 0))
+            if tries > 0:
+                lines.append(f"  - {p} (fallos: {tries}/{self._pending_metadata_max_attempts})")
+            else:
+                lines.append(f"  - {p}")
+        lines.append("")
+
+        lines.append(f"[METADATOS BLOQUEADOS] Deadletter: {len(pending_meta_dead)}")
+        for row in pending_meta_dead:
+            ruta = str(row.get("ruta", ""))
+            intentos = int(row.get("intentos", 0) or 0)
+            err = str(row.get("error", ""))
+            when = str(row.get("when", ""))
+            lines.append(f"  - {ruta} | intentos: {intentos} | fecha: {when} | error: {err}")
+
+        return "\n".join(lines)
+
+    def _show_pending_ops_dialog(self):
+        """Show pending operations detail in a read-only dialog."""
+        text = self._build_pending_ops_report()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Detalle de pendientes")
+        dlg.resize(1200, 760)
+        lay = QVBoxLayout(dlg)
+        box = QPlainTextEdit(dlg)
+        box.setReadOnly(True)
+        box.setPlainText(text)
+        lay.addWidget(box)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dlg)
+        btns.rejected.connect(dlg.reject)
+        btns.accepted.connect(dlg.accept)
+        lay.addWidget(btns)
+        dlg.exec()
 
     def _pending_ops_counts(self):
         """Return counts of deferred ops scheduled for next startup."""
