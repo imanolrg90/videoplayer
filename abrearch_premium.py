@@ -7679,8 +7679,15 @@ class VideoBrowserApp(QMainWindow):
         item = self._find_tree_item_by_path(target)
         if item is None:
             return False
-        self.tree.setCurrentItem(item)
-        self.tree.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+        # Block signals so selecting the item doesn't navigate away from the
+        # dashboard. The folder is highlighted in the tree but the list view
+        # only loads when the user explicitly clicks it.
+        self.tree.blockSignals(True)
+        try:
+            self.tree.setCurrentItem(item)
+            self.tree.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+        finally:
+            self.tree.blockSignals(False)
         self._startup_select_folder = None
         return True
 
