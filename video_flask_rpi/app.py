@@ -460,79 +460,55 @@ def get_pending_counts() -> dict:
 
 
 def ensure_thumbnail(video_path: Path) -> Path | None:
+    """Generate a thumbnail using fast input-seeking (no ffprobe needed)."""
     if not Path(FFMPEG_PATH).exists():
         return None
 
     THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    key_raw = f"{video_path}|{video_path.stat().st_mtime_ns}|{video_path.stat().st_size}"
-    key = hashlib.sha1(key_raw.encode("utf-8")).hexdigest()
+    try:
+        st = video_path.stat()
+    except OSError:
+        return None
+    key = hashlib.sha1(f"{video_path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
     out = THUMB_CACHE_DIR / f"{key}.jpg"
     if out.exists() and out.stat().st_size > 0:
         return out
 
-    def _video_duration_seconds(path: Path) -> float | None:
-        ffmpeg_bin = Path(FFMPEG_PATH)
-        suffix = ffmpeg_bin.suffix or ""
-        ffprobe_bin = ffmpeg_bin.with_name(f"ffprobe{suffix}")
-        if not ffprobe_bin.exists():
-            ffprobe_bin = Path("ffprobe")
-        cmd = [
-            str(ffprobe_bin),
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(path),
-        ]
-        try:
-            res = subprocess.run(cmd, capture_output=True, timeout=10)
-            if res.returncode != 0:
-                return None
-            txt = (res.stdout or b"").decode("utf-8", errors="ignore").strip()
-            dur = float(txt)
-            if dur > 0:
-                return dur
-        except Exception:
-            return None
-        return None
-
-    duration = _video_duration_seconds(video_path)
-    if duration and duration > 0.8:
-        probes = []
-        for ratio in (0.2, 0.35, 0.5, 0.7, 0.85):
-            t = max(0.4, float(duration) * ratio)
-            if t < max(0.45, duration - 0.05):
-                probes.append(t)
-        seek_points = probes or [max(0.4, duration * 0.5)]
-    else:
-        # Fallback for unknown duration: avoid first frame with delayed seeks.
-        seek_points = [2.0, 4.0, 6.0]
-
-    for t in seek_points:
+    # Fast input-seeking: -ss BEFORE -i jumps to nearest keyframe without
+    # decoding the whole video. Try 30s first, then 5s as fallback.
+    for seek in (30, 5, 1):
         cmd = [
             FFMPEG_PATH,
             "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            str(video_path),
-            "-ss",
-            f"{float(t):.3f}",
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=320:-1",
-            "-y",
-            str(out),
+            "-loglevel", "error",
+            "-ss", str(seek),
+            "-i", str(video_path),
+            "-frames:v", "1",
+            "-vf", "scale=320:-1",
+            "-y", str(out),
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, timeout=20)
+            result = subprocess.run(cmd, capture_output=True, timeout=15)
             if result.returncode == 0 and out.exists() and out.stat().st_size > 0:
                 return out
         except Exception:
             continue
+    return None
+
+
+def get_folder_thumb_blob(folder_abs: Path) -> bytes | None:
+    """Return thumbnail blob from folder_thumbnails table (populated by desktop app)."""
+    folder_str = norm_abs(folder_abs)
+    try:
+        with db_connect() as conn:
+            row = conn.execute(
+                "SELECT thumbnail_blob FROM folder_thumbnails WHERE carpeta = ? LIMIT 1",
+                (folder_str,),
+            ).fetchone()
+            if row and row[0]:
+                return bytes(row[0])
+    except Exception:
+        pass
     return None
 
 
@@ -709,11 +685,40 @@ def thumb_folder_api():
     if not folder_path:
         return jsonify({"detail": "Carpeta no encontrada"}), 404
 
-    candidates = list_videos(rel, "", True)
-    if not candidates:
+    # 1. Fast path: use pre-generated blob from the desktop app's DB
+    blob = get_folder_thumb_blob(folder_path)
+    if blob:
+        resp = Response(blob, mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "private, max-age=604800"
+        return resp
+
+    # 2. Fallback: find first video with a shallow scan (non-recursive, fast)
+    candidate: Path | None = None
+    try:
+        for p in folder_path.iterdir():
+            if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS:
+                candidate = p
+                break
+    except OSError:
+        pass
+    # If nothing found shallow, try one level of subdirs
+    if not candidate:
+        try:
+            for sub in folder_path.iterdir():
+                if not sub.is_dir():
+                    continue
+                for p in sub.iterdir():
+                    if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS:
+                        candidate = p
+                        break
+                if candidate:
+                    break
+        except OSError:
+            pass
+    if not candidate:
         return jsonify({"detail": "No hay videos para miniatura"}), 404
 
-    thumb = ensure_thumbnail(candidates[0])
+    thumb = ensure_thumbnail(candidate)
     if not thumb:
         return jsonify({"detail": "Miniatura no disponible"}), 404
     return send_file(thumb, mimetype="image/jpeg", max_age=604800)
