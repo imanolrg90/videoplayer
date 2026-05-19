@@ -10564,7 +10564,7 @@ class VideoBrowserApp(QMainWindow):
         except Exception:
             return 0
 
-    def _run_startup_deferred_renames(self, trigger="startup"):
+    def _run_startup_deferred_renames(self, trigger="startup", metadata_in_background=True):
         """Run all deferred photo/file rename operations scheduled for startup."""
         c0 = self._pending_ops_counts()
         LOGGER.info(
@@ -10586,20 +10586,26 @@ class VideoBrowserApp(QMainWindow):
             self._retry_pending_file_ops(trigger=trigger)
         except Exception:
             LOGGER.exception("Deferred ops (%s): file-ops batch failed", trigger)
-        # Metadata sync can be slow (file I/O per video); run in a background thread
-        # so the UI is not blocked at startup.
-        t = threading.Thread(
-            target=self._process_pending_metadata_sync_on_startup,
-            name="MetadataSyncStartup",
-            daemon=True,
-        )
-        t.start()
+        if metadata_in_background:
+            # Metadata sync can be slow (file I/O per video); run in a background
+            # thread so the UI is not blocked at startup.
+            t = threading.Thread(
+                target=self._process_pending_metadata_sync_on_startup,
+                name="MetadataSyncStartup",
+                daemon=True,
+            )
+            t.start()
+        else:
+            # Manual execution should process metadata now so users can see
+            # pending count decrease immediately.
+            self._process_pending_metadata_sync_on_startup()
         self._refresh_pending_ops_badge()
         c1 = self._pending_ops_counts()
+        mode_txt = "background" if metadata_in_background else "inline"
         LOGGER.info(
-            "Deferred ops end (%s): rwd=%d borrar=%d top=%d top_foto=%d meta=%d (metadata sync in background)",
+            "Deferred ops end (%s): rwd=%d borrar=%d top=%d top_foto=%d meta=%d (metadata sync: %s)",
             trigger,
-            c1["rwd"], c1["borrar"], c1["top"], c1["top_foto"], c1["meta"],
+            c1["rwd"], c1["borrar"], c1["top"], c1["top_foto"], c1["meta"], mode_txt,
         )
 
     def _run_pending_ops_now(self):
@@ -10614,7 +10620,7 @@ class VideoBrowserApp(QMainWindow):
 
         self._notify("Ejecutando tareas pendientes...", 1800)
         QApplication.processEvents()
-        self._run_startup_deferred_renames(trigger="manual_button")
+        self._run_startup_deferred_renames(trigger="manual_button", metadata_in_background=False)
         c1 = self._pending_ops_counts()
         total1 = c1["rwd"] + c1["borrar"] + c1["top"] + c1["top_foto"] + c1["meta"]
         aplicadas = max(0, total0 - total1)
@@ -10748,34 +10754,62 @@ class VideoBrowserApp(QMainWindow):
         if not paths:
             LOGGER.info("Startup deferred metadata: no pending entries")
             return
-        remaining = []
+        remaining = list(paths)
         done = 0
+        failed = 0
         skipped_missing = 0
         skipped_non_video = 0
-        for ruta_str in paths:
+        total = len(paths)
+        for idx, ruta_str in enumerate(paths, start=1):
             try:
                 p = Path(ruta_str)
                 if not p.exists():
                     skipped_missing += 1
+                    if ruta_str in remaining:
+                        remaining.remove(ruta_str)
                     LOGGER.info("Startup deferred metadata skip missing: %s", ruta_str)
                     continue
                 if p.suffix.lower() not in EXTENSIONES_VIDEO:
                     skipped_non_video += 1
+                    if ruta_str in remaining:
+                        remaining.remove(ruta_str)
                     LOGGER.info("Startup deferred metadata skip non-video: %s", ruta_str)
                     continue
-                stats = self.db.obtener_stats_video(ruta_str)
-                VideoMetadata.guardar_metadatos(ruta_str, stats)
-                done += 1
-                LOGGER.info("Startup deferred metadata applied: %s", ruta_str)
+                try:
+                    stats = self.db.obtener_stats_video(ruta_str)
+                except Exception:
+                    stats = {
+                        'reproducciones': 0,
+                        'tiempo_visto_seg': 0,
+                        'ultima_reproduccion': '',
+                        'es_favorito': False,
+                        'fue_visto': False,
+                    }
+                ok = VideoMetadata.guardar_metadatos(ruta_str, stats)
+                if ok:
+                    done += 1
+                    if ruta_str in remaining:
+                        remaining.remove(ruta_str)
+                    LOGGER.info("Startup deferred metadata applied: %s", ruta_str)
+                else:
+                    failed += 1
+                    LOGGER.warning("Startup deferred metadata ffmpeg failed: %s", ruta_str)
             except Exception:
                 LOGGER.exception("Startup deferred metadata failed: %s", ruta_str)
-                remaining.append(ruta_str)
+                failed += 1
+            if idx % 25 == 0:
+                self._save_pending_metadata_sync_paths(remaining)
+                QTimer.singleShot(0, self._refresh_pending_ops_badge)
+                LOGGER.info(
+                    "Startup deferred metadata progress: %d/%d applied=%d failed=%d remaining=%d",
+                    idx, total, done, failed, len(remaining),
+                )
         self._save_pending_metadata_sync_paths(remaining)
         if done:
             print(f"♻️  Metadatos sincronizados al iniciar: {done}")
         LOGGER.info(
-            "Startup deferred metadata summary: applied=%d remaining=%d skipped_missing=%d skipped_non_video=%d",
-            done, len(remaining), skipped_missing, skipped_non_video,
+            "Startup deferred metadata summary: total=%d applied=%d failed=%d remaining=%d skipped_missing=%d skipped_non_video=%d",
+            total, done, failed, len(remaining), skipped_missing, skipped_non_video,
         )
         # _refresh_pending_ops_badge touches Qt widgets; marshal to the main thread.
         QTimer.singleShot(0, self._refresh_pending_ops_badge)
