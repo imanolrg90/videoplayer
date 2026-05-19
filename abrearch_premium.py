@@ -3679,6 +3679,7 @@ class VideoBrowserApp(QMainWindow):
         self._pending_file_ops_timer.setInterval(5000)
         self._pending_file_ops_timer.timeout.connect(self._retry_pending_file_ops)
         self._pending_metadata_max_attempts = 4
+        self._pending_metadata_thread = None
 
         # Hover preview state
         self._hover_row = -1
@@ -10594,12 +10595,16 @@ class VideoBrowserApp(QMainWindow):
         if metadata_in_background:
             # Metadata sync can be slow (file I/O per video); run in a background
             # thread so the UI is not blocked at startup.
-            t = threading.Thread(
-                target=self._process_pending_metadata_sync_on_startup,
-                name="MetadataSyncStartup",
-                daemon=True,
-            )
-            t.start()
+            t = getattr(self, "_pending_metadata_thread", None)
+            if t is None or not t.is_alive():
+                self._pending_metadata_thread = threading.Thread(
+                    target=self._process_pending_metadata_sync_on_startup,
+                    name="MetadataSyncStartup",
+                    daemon=True,
+                )
+                self._pending_metadata_thread.start()
+            else:
+                LOGGER.info("Deferred ops (%s): metadata sync already running", trigger)
         else:
             # Manual execution should process metadata now so users can see
             # pending count decrease immediately.
@@ -10625,11 +10630,12 @@ class VideoBrowserApp(QMainWindow):
 
         self._notify("Ejecutando tareas pendientes...", 1800)
         QApplication.processEvents()
-        self._run_startup_deferred_renames(trigger="manual_button", metadata_in_background=False)
+        # Keep UI responsive: metadata processing runs in background also for manual runs.
+        self._run_startup_deferred_renames(trigger="manual_button", metadata_in_background=True)
         c1 = self._pending_ops_counts()
         total1 = c1["rwd"] + c1["borrar"] + c1["top"] + c1["top_foto"] + c1["meta"]
         aplicadas = max(0, total0 - total1)
-        self._notify(f"Pendientes ejecutadas: {aplicadas} | restantes: {total1}", 3200)
+        self._notify(f"Pendientes aplicadas: {aplicadas} | restantes: {total1} (metadatos en segundo plano)", 3800)
 
     def _build_pending_ops_report(self):
         """Build a human-readable snapshot of all deferred operations."""

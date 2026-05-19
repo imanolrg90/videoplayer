@@ -11,7 +11,8 @@ from pathlib import Path
 
 FFPROBE_PATH = r"D:\projects\FINANZAS\tools\ffprobe.exe"
 FFMPEG_PATH = r"D:\projects\FINANZAS\tools\ffmpeg.exe"
-FFMPEG_METADATA_TIMEOUT = 300
+# Keep per-file metadata writes bounded so one bad file never stalls the queue.
+FFMPEG_METADATA_TIMEOUT = 45
 
 
 def _safe_unlink(path_obj):
@@ -55,6 +56,7 @@ class VideoMetadata:
 
             cmd = [
                 FFMPEG_PATH,
+                '-nostdin',
                 '-i', str(ruta_video),
                 '-c', 'copy',
                 '-map', '0',
@@ -131,6 +133,7 @@ class VideoMetadata:
 
             cmd = [
                 FFMPEG_PATH,
+                '-nostdin',
                 '-i', str(ruta_video),
                 '-c', 'copy',
                 '-map', '0',
