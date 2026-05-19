@@ -3678,6 +3678,7 @@ class VideoBrowserApp(QMainWindow):
         self._pending_file_ops_timer = QTimer(self)
         self._pending_file_ops_timer.setInterval(5000)
         self._pending_file_ops_timer.timeout.connect(self._retry_pending_file_ops)
+        self._pending_metadata_max_attempts = 4
 
         # Hover preview state
         self._hover_row = -1
@@ -10649,15 +10650,17 @@ class VideoBrowserApp(QMainWindow):
             return
         c = self._pending_ops_counts()
         total = c["rwd"] + c["borrar"] + c["top"] + c["top_foto"] + c["meta"]
+        dead_meta = self._count_metadata_deadletter()
         if hasattr(self, "btn_run_pending_ops"):
             self.btn_run_pending_ops.setEnabled(total > 0)
         if total <= 0:
             self.lbl_pending_ops.setText("Pendientes inicio: 0")
-            self.lbl_pending_ops.setToolTip("No hay operaciones diferidas")
+            extra = "" if dead_meta <= 0 else f" | metadatos bloqueados: {dead_meta}"
+            self.lbl_pending_ops.setToolTip(f"No hay operaciones diferidas{extra}")
             return
         self.lbl_pending_ops.setText(f"Pendientes inicio: {total}")
         self.lbl_pending_ops.setToolTip(
-            f"rwd: {c['rwd']}  |  borrar: {c['borrar']}  |  top: {c['top']}  |  top_foto: {c['top_foto']}  |  metadatos: {c['meta']}"
+            f"rwd: {c['rwd']}  |  borrar: {c['borrar']}  |  top: {c['top']}  |  top_foto: {c['top_foto']}  |  metadatos: {c['meta']}  |  metadatos bloqueados: {dead_meta}"
         )
 
     def _load_pending_file_ops(self):
@@ -10728,6 +10731,105 @@ class VideoBrowserApp(QMainWindow):
         except Exception:
             pass
 
+    def _get_pending_metadata_failures(self):
+        try:
+            raw = self.db.obtener_setting("pending_metadata_sync_failures", "{}")
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                return {}
+            out = {}
+            for k, v in data.items():
+                kk = str(k).replace('\\', '/')
+                try:
+                    out[kk] = max(0, int(v))
+                except Exception:
+                    out[kk] = 0
+            return out
+        except Exception:
+            return {}
+
+    def _save_pending_metadata_failures(self, data):
+        try:
+            safe = {}
+            for k, v in (data or {}).items():
+                kk = str(k).replace('\\', '/')
+                if not kk:
+                    continue
+                try:
+                    safe[kk] = max(0, int(v))
+                except Exception:
+                    safe[kk] = 0
+            self.db.guardar_setting(
+                "pending_metadata_sync_failures",
+                json.dumps(safe, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+
+    def _get_pending_metadata_deadletter(self):
+        try:
+            raw = self.db.obtener_setting("pending_metadata_sync_deadletter", "[]")
+            data = json.loads(raw) if raw else []
+            out = []
+            if isinstance(data, list):
+                for row in data:
+                    if not isinstance(row, dict):
+                        continue
+                    ruta = str(row.get("ruta", "")).replace('\\', '/')
+                    if not ruta:
+                        continue
+                    try:
+                        intentos = max(0, int(row.get("intentos", 0)))
+                    except Exception:
+                        intentos = 0
+                    out.append({
+                        "ruta": ruta,
+                        "intentos": intentos,
+                        "error": str(row.get("error", ""))[:260],
+                        "when": str(row.get("when", "")),
+                    })
+            return out
+        except Exception:
+            return []
+
+    def _save_pending_metadata_deadletter(self, rows):
+        try:
+            data = rows[-400:] if rows else []
+            self.db.guardar_setting(
+                "pending_metadata_sync_deadletter",
+                json.dumps(data, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+
+    def _mark_metadata_deadletter(self, ruta_str, intentos, error_msg=""):
+        ruta_norm = str(ruta_str).replace('\\', '/')
+        rows = self._get_pending_metadata_deadletter()
+        rows = [r for r in rows if str(r.get("ruta", "")) != ruta_norm]
+        rows.append({
+            "ruta": ruta_norm,
+            "intentos": int(intentos or 0),
+            "error": str(error_msg or "metadata_sync_failed")[:260],
+            "when": datetime.now().isoformat(timespec="seconds"),
+        })
+        self._save_pending_metadata_deadletter(rows)
+
+    def _clear_metadata_deadletter_for_path(self, ruta):
+        try:
+            ruta_norm = str(Path(ruta)).replace('\\', '/')
+        except Exception:
+            ruta_norm = str(ruta).replace('\\', '/')
+        rows = self._get_pending_metadata_deadletter()
+        new_rows = [r for r in rows if str(r.get("ruta", "")) != ruta_norm]
+        if len(new_rows) != len(rows):
+            self._save_pending_metadata_deadletter(new_rows)
+
+    def _count_metadata_deadletter(self):
+        try:
+            return len(self._get_pending_metadata_deadletter())
+        except Exception:
+            return 0
+
     def _queue_metadata_sync_path(self, ruta):
         try:
             ruta_norm = str(Path(ruta)).replace('\\', '/')
@@ -10737,6 +10839,11 @@ class VideoBrowserApp(QMainWindow):
         if ruta_norm not in paths:
             paths.append(ruta_norm)
             self._save_pending_metadata_sync_paths(paths)
+        failures = self._get_pending_metadata_failures()
+        if ruta_norm in failures:
+            failures.pop(ruta_norm, None)
+            self._save_pending_metadata_failures(failures)
+        self._clear_metadata_deadletter_for_path(ruta_norm)
         self._refresh_pending_ops_badge()
 
     def _drop_metadata_sync_path(self, ruta):
@@ -10746,6 +10853,10 @@ class VideoBrowserApp(QMainWindow):
             return
         paths = [p for p in self._get_pending_metadata_sync_paths() if p != ruta_norm]
         self._save_pending_metadata_sync_paths(paths)
+        failures = self._get_pending_metadata_failures()
+        if ruta_norm in failures:
+            failures.pop(ruta_norm, None)
+            self._save_pending_metadata_failures(failures)
         self._refresh_pending_ops_badge()
 
     def _process_pending_metadata_sync_on_startup(self):
@@ -10753,10 +10864,12 @@ class VideoBrowserApp(QMainWindow):
         paths = self._get_pending_metadata_sync_paths()
         if not paths:
             LOGGER.info("Startup deferred metadata: no pending entries")
-            return
+            return {"total": 0, "applied": 0, "failed": 0, "quarantined": 0, "remaining": 0}
+        failures_map = self._get_pending_metadata_failures()
         remaining = list(paths)
         done = 0
         failed = 0
+        quarantined = 0
         skipped_missing = 0
         skipped_non_video = 0
         total = len(paths)
@@ -10767,12 +10880,14 @@ class VideoBrowserApp(QMainWindow):
                     skipped_missing += 1
                     if ruta_str in remaining:
                         remaining.remove(ruta_str)
+                    failures_map.pop(ruta_str, None)
                     LOGGER.info("Startup deferred metadata skip missing: %s", ruta_str)
                     continue
                 if p.suffix.lower() not in EXTENSIONES_VIDEO:
                     skipped_non_video += 1
                     if ruta_str in remaining:
                         remaining.remove(ruta_str)
+                    failures_map.pop(ruta_str, None)
                     LOGGER.info("Startup deferred metadata skip non-video: %s", ruta_str)
                     continue
                 try:
@@ -10785,34 +10900,73 @@ class VideoBrowserApp(QMainWindow):
                         'es_favorito': False,
                         'fue_visto': False,
                     }
+                if 'es_favorito' not in stats:
+                    stats['es_favorito'] = bool(stats.get('favorito', False))
                 ok = VideoMetadata.guardar_metadatos(ruta_str, stats)
                 if ok:
                     done += 1
                     if ruta_str in remaining:
                         remaining.remove(ruta_str)
+                    failures_map.pop(ruta_str, None)
                     LOGGER.info("Startup deferred metadata applied: %s", ruta_str)
                 else:
                     failed += 1
-                    LOGGER.warning("Startup deferred metadata ffmpeg failed: %s", ruta_str)
+                    intentos = int(failures_map.get(ruta_str, 0)) + 1
+                    failures_map[ruta_str] = intentos
+                    if intentos >= self._pending_metadata_max_attempts:
+                        if ruta_str in remaining:
+                            remaining.remove(ruta_str)
+                        failures_map.pop(ruta_str, None)
+                        quarantined += 1
+                        self._mark_metadata_deadletter(ruta_str, intentos, "ffmpeg_failed")
+                        LOGGER.error(
+                            "Startup deferred metadata moved to deadletter after %d attempts: %s",
+                            intentos,
+                            ruta_str,
+                        )
+                    else:
+                        LOGGER.warning(
+                            "Startup deferred metadata ffmpeg failed (%d/%d): %s",
+                            intentos,
+                            self._pending_metadata_max_attempts,
+                            ruta_str,
+                        )
             except Exception:
                 LOGGER.exception("Startup deferred metadata failed: %s", ruta_str)
                 failed += 1
+                intentos = int(failures_map.get(ruta_str, 0)) + 1
+                failures_map[ruta_str] = intentos
+                if intentos >= self._pending_metadata_max_attempts:
+                    if ruta_str in remaining:
+                        remaining.remove(ruta_str)
+                    failures_map.pop(ruta_str, None)
+                    quarantined += 1
+                    self._mark_metadata_deadletter(ruta_str, intentos, "exception")
             if idx % 25 == 0:
                 self._save_pending_metadata_sync_paths(remaining)
+                self._save_pending_metadata_failures(failures_map)
                 QTimer.singleShot(0, self._refresh_pending_ops_badge)
                 LOGGER.info(
-                    "Startup deferred metadata progress: %d/%d applied=%d failed=%d remaining=%d",
-                    idx, total, done, failed, len(remaining),
+                    "Startup deferred metadata progress: %d/%d applied=%d failed=%d quarantined=%d remaining=%d",
+                    idx, total, done, failed, quarantined, len(remaining),
                 )
         self._save_pending_metadata_sync_paths(remaining)
+        self._save_pending_metadata_failures(failures_map)
         if done:
             print(f"♻️  Metadatos sincronizados al iniciar: {done}")
         LOGGER.info(
-            "Startup deferred metadata summary: total=%d applied=%d failed=%d remaining=%d skipped_missing=%d skipped_non_video=%d",
-            total, done, failed, len(remaining), skipped_missing, skipped_non_video,
+            "Startup deferred metadata summary: total=%d applied=%d failed=%d quarantined=%d remaining=%d skipped_missing=%d skipped_non_video=%d",
+            total, done, failed, quarantined, len(remaining), skipped_missing, skipped_non_video,
         )
         # _refresh_pending_ops_badge touches Qt widgets; marshal to the main thread.
         QTimer.singleShot(0, self._refresh_pending_ops_badge)
+        return {
+            "total": total,
+            "applied": done,
+            "failed": failed,
+            "quarantined": quarantined,
+            "remaining": len(remaining),
+        }
 
     def _queue_delete_retry(self, ruta: Path, error_msg: str = ""):
         try:
