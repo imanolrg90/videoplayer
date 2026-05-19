@@ -691,12 +691,14 @@ def thumb_video_api():
     state = get_states([rel_norm]).get(rel_norm, {})
     blob = state.get("thumb_blob")
     if blob:
-        return Response(blob, mimetype="image/jpeg")
+        resp = Response(blob, mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "private, max-age=604800"
+        return resp
 
     thumb = ensure_thumbnail(video_path)
     if not thumb:
         return jsonify({"detail": "Miniatura no disponible"}), 404
-    return send_file(thumb, mimetype="image/jpeg")
+    return send_file(thumb, mimetype="image/jpeg", max_age=604800)
 
 
 @app.get("/api/thumb/folder")
@@ -714,7 +716,7 @@ def thumb_folder_api():
     thumb = ensure_thumbnail(candidates[0])
     if not thumb:
         return jsonify({"detail": "Miniatura no disponible"}), 404
-    return send_file(thumb, mimetype="image/jpeg")
+    return send_file(thumb, mimetype="image/jpeg", max_age=604800)
 
 
 @app.get("/api/stream")
