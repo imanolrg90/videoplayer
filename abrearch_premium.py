@@ -3528,6 +3528,161 @@ class PhotoSlideshowConfigDialog(QDialog):
 
 # ---------------------------------------------------------------------------
 
+class _ScanWorker(QThread):
+    """Walks the folder tree and aggregates per-folder stats off the UI thread.
+
+    Emits ``scan_done`` with a dict containing:
+      - videos       : list[Path]
+      - sizes        : dict {ruta_norm: bytes}
+      - all_files    : list[Path]
+      - folder_agg   : dict {folder_norm: {total_videos, peso_total, ...}}
+      - children     : dict {folder_norm: [subfolder_norm, ...]}  (sorted)
+    """
+
+    scan_done = pyqtSignal(object)
+
+    def __init__(self, ruta_raiz: "Path", vetadas_lower: set, db_file: str,
+                 incluir_fotos: bool = False, parent=None):
+        super().__init__(parent)
+        self._ruta_raiz = Path(ruta_raiz)
+        self._vetadas_lower = set(vetadas_lower)
+        self._db_file = str(db_file)
+        self._incluir_fotos = bool(incluir_fotos)
+        self._abort = False
+
+    def abort(self):
+        self._abort = True
+
+    def run(self):
+        import sqlite3 as _sqlite3
+        root = self._ruta_raiz
+        vetadas = self._vetadas_lower
+        managed_exts = set(EXTENSIONES_IMAGEN) if self._incluir_fotos else set(EXTENSIONES_VIDEO)
+        root_norm = str(root).replace('\\', '/').rstrip('/')
+
+        videos: list = []
+        sizes: dict = {}
+        all_files: list = []
+        children: dict = {}          # folder_norm → [subfolder_norm, ...]
+
+        # ── 1. Walk ──────────────────────────────────────────────────────
+        stack = [str(root)]
+        while stack and not self._abort:
+            current = stack.pop()
+            cur_norm = current.replace('\\', '/').rstrip('/')
+            dir_children: list = []
+            try:
+                with os.scandir(current) as it:
+                    entries = sorted(it, key=lambda e: e.name.lower())
+                for entry in entries:
+                    try:
+                        name_lower = entry.name.lower()
+                        if entry.is_dir(follow_symlinks=False):
+                            if name_lower not in vetadas:
+                                stack.append(entry.path)
+                                dir_children.append(entry.path.replace('\\', '/'))
+                        elif entry.is_file(follow_symlinks=False):
+                            p = Path(entry.path)
+                            all_files.append(p)
+                            if p.suffix.lower() in managed_exts:
+                                r = str(p).replace('\\', '/')
+                                try:
+                                    sizes[r] = int(entry.stat().st_size)
+                                except OSError:
+                                    pass
+                                videos.append(p)
+                    except OSError:
+                        continue
+            except (PermissionError, OSError):
+                pass
+            children[cur_norm] = dir_children
+
+        if self._abort:
+            return
+
+        # ── 2. DB queries (own connection — thread-safe) ──────────────────
+        hash_set: set = set()
+        stats_map: dict = {}
+        try:
+            conn = _sqlite3.connect(self._db_file, timeout=10)
+            conn.row_factory = _sqlite3.Row
+            for row in conn.execute(
+                "SELECT ruta FROM video_hashes WHERE hash_visual IS NOT NULL"
+            ):
+                hash_set.add(row['ruta'])
+            norm_paths = [str(f).replace('\\', '/') for f in videos]
+            chunk = 500
+            for i in range(0, len(norm_paths), chunk):
+                sub = norm_paths[i:i + chunk]
+                ph = ','.join('?' * len(sub))
+                for row in conn.execute(
+                    f"SELECT ruta, reproducciones, tiempo_visto_seg, fue_visto "
+                    f"FROM video_stats WHERE ruta IN ({ph})", sub
+                ):
+                    stats_map[row['ruta']] = {
+                        'reproducciones': int(row['reproducciones'] or 0),
+                        'tiempo_visto_seg': int(row['tiempo_visto_seg'] or 0),
+                        'fue_visto': bool(row['fue_visto']),
+                    }
+            conn.close()
+        except Exception as e:
+            print(f"⚠ ScanWorker DB error: {e}")
+
+        if self._abort:
+            return
+
+        # ── 3. Per-folder aggregate ───────────────────────────────────────
+        from collections import defaultdict as _dd
+        cache = _dd(lambda: {
+            'total_videos': 0, 'peso_total': 0,
+            'revisados': 0, 'hasheados': 0,
+            'total_vistas': 0, 'total_tiempo': 0,
+        })
+        for f in videos:
+            ruta_norm = str(f).replace('\\', '/')
+            size_bytes = sizes.get(ruta_norm, 0)
+            stem_lower = f.stem.lower()
+            revisado = (
+                stem_lower.endswith('_rwd')
+                or bool(re.search(r'_rwd_\d+$', stem_lower))
+                or stats_map.get(ruta_norm, {}).get('fue_visto', False)
+            )
+            hasheado = ruta_norm in hash_set
+            s = stats_map.get(ruta_norm, {})
+            v_repros = s.get('reproducciones', 0)
+            v_tiempo = s.get('tiempo_visto_seg', 0)
+            parent = f.parent
+            while True:
+                p_norm = str(parent).replace('\\', '/').rstrip('/')
+                if not p_norm.startswith(root_norm):
+                    break
+                agg = cache[p_norm]
+                agg['total_videos'] += 1
+                agg['peso_total'] += size_bytes
+                if revisado:
+                    agg['revisados'] += 1
+                if hasheado:
+                    agg['hasheados'] += 1
+                agg['total_vistas'] += v_repros
+                agg['total_tiempo'] += v_tiempo
+                if parent == root:
+                    break
+                np = parent.parent
+                if np == parent:
+                    break
+                parent = np
+
+        self.scan_done.emit({
+            'videos': videos,
+            'sizes': sizes,
+            'all_files': all_files,
+            'folder_agg': dict(cache),
+            'children': children,
+        })
+
+
+# ---------------------------------------------------------------------------
+
 class VideoBrowserApp(QMainWindow):
 
     _hover_frame_signal = pyqtSignal(int, bytes)  # row, raw RGB bytes (w,h packed in first 8 bytes)
@@ -3625,6 +3780,8 @@ class VideoBrowserApp(QMainWindow):
         self._tree_chunk_min_items = 80
         self._tree_chunk_max_items = 700
         self._tree_chunk_target_ms = 24.0
+        self._tree_cache_children: "dict | None" = None  # pre-built dir map from cache/scan
+        self._scan_worker: "_ScanWorker | None" = None
         self.thumb_total = 0
         self.thumb_done = 0
         # Regular table thumbnails should be generated unless explicitly stopped.
@@ -3710,7 +3867,6 @@ class VideoBrowserApp(QMainWindow):
         self._setup_app_icon()
         self._setup_privacy_overlay()
         self._setup_loading_overlay()
-        QTimer.singleShot(0, self._lock_privacy)
         self._sync_mute_button_text()
         self._apply_style()
         self.media_player.mediaStatusChanged.connect(self._on_media_status_changed)
@@ -6023,6 +6179,138 @@ class VideoBrowserApp(QMainWindow):
         self._tree_build_timer.setInterval(0)
         self._tree_build_timer.timeout.connect(self._process_tree_build_chunk)
 
+    # ── Tree cache (carpeta_raiz/tmp/abrearch_tree.json) ──────────────────
+
+    _TREE_CACHE_VERSION = 1
+    _TREE_CACHE_MAX_AGE_DAYS = 30
+
+    def _tree_cache_path(self, ruta_raiz=None) -> "Path | None":
+        r = ruta_raiz or self.ruta_raiz
+        if not r:
+            return None
+        return Path(r) / "tmp" / "abrearch_tree.json"
+
+    def _save_tree_cache(self, ruta_raiz, folder_agg: dict, children: dict):
+        """Persist folder structure + basic stats to disk for fast next startup."""
+        path = self._tree_cache_path(ruta_raiz)
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                'version': self._TREE_CACHE_VERSION,
+                'root': str(ruta_raiz).replace('\\', '/'),
+                'timestamp': time.time(),
+                'folder_agg': folder_agg,
+                'children': children,
+            }
+            tmp = path.with_suffix('.json.tmp')
+            tmp.write_text(json.dumps(payload, separators=(',', ':')), encoding='utf-8')
+            tmp.replace(path)
+        except Exception as e:
+            print(f"⚠ Error guardando caché del árbol: {e}")
+
+    def _load_tree_cache(self, ruta_raiz) -> "dict | None":
+        """Load the tree cache; returns None if missing, stale or version mismatch."""
+        path = self._tree_cache_path(ruta_raiz)
+        if path is None or not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            return None
+        if data.get('version') != self._TREE_CACHE_VERSION:
+            return None
+        if data.get('root', '').replace('\\', '/') != str(ruta_raiz).replace('\\', '/'):
+            return None
+        age_days = (time.time() - float(data.get('timestamp', 0))) / 86400.0
+        if age_days > self._TREE_CACHE_MAX_AGE_DAYS:
+            return None
+        return data
+
+    def _apply_tree_cache(self, cache_data: dict):
+        """Pre-populate caches from a saved tree cache so the tree builds instantly."""
+        folder_agg = cache_data.get('folder_agg', {})
+        # Only set basic fields; revisados/hasheados/vistas/tiempo stay 0 until scan.
+        converted = {}
+        for k, v in folder_agg.items():
+            converted[k] = {
+                'total_videos': int(v.get('total_videos', 0)),
+                'peso_total': int(v.get('peso_total', 0)),
+                'revisados': int(v.get('revisados', 0)),
+                'hasheados': int(v.get('hasheados', 0)),
+                'total_vistas': int(v.get('total_vistas', 0)),
+                'total_tiempo': int(v.get('total_tiempo', 0)),
+            }
+        self.folder_agg_cache = converted
+        self._tree_cache_children = cache_data.get('children', {})
+
+    # ── Background scan ───────────────────────────────────────────────────
+
+    def _start_background_scan(self, ruta_raiz=None):
+        """Kick off _ScanWorker; UI stays fully responsive during the scan."""
+        ruta_raiz = ruta_raiz or self.ruta_raiz
+        if not ruta_raiz:
+            return
+        # Abort any running scan first.
+        if self._scan_worker is not None:
+            try:
+                self._scan_worker.abort()
+                self._scan_worker.wait(500)
+            except Exception:
+                pass
+            self._scan_worker = None
+        vetadas_lower = {v.lower() for v in self.carpetas_vetadas}
+        incluir_fotos = getattr(self, 'incluir_fotos_gestion', False)
+        worker = _ScanWorker(
+            ruta_raiz, vetadas_lower, "videos.db",
+            incluir_fotos=incluir_fotos, parent=self
+        )
+        worker.scan_done.connect(self._on_background_scan_done)
+        self._scan_worker = worker
+        self.statusBar().showMessage("Escaneando biblioteca en segundo plano…", 0)
+        worker.start()
+
+    @pyqtSlot(object)
+    def _on_background_scan_done(self, result: dict):
+        """Called on the main thread when the background scan finishes."""
+        self._scan_worker = None
+        if not self.ruta_raiz:
+            return
+
+        videos = result.get('videos', [])
+        sizes = result.get('sizes', {})
+        all_files = result.get('all_files', [])
+        folder_agg = result.get('folder_agg', {})
+        children = result.get('children', {})
+
+        # Update main-thread caches
+        self.videos_base = videos
+        self._video_size_cache = sizes
+        self._all_files_cache = all_files
+        self._all_files_cache_root = str(self.ruta_raiz)
+        self._all_files_cache_ts = time.time()
+        self._existing_paths_norm = {str(f).replace('\\', '/') for f in all_files}
+        self._folder_image_cache.clear()
+        self.folder_agg_cache = folder_agg
+        self._tree_cache_children = children   # keep for subsequent _build_tree calls
+        self._rebuild_duplicate_index()
+
+        # Persist the cache for next startup
+        self._save_tree_cache(self.ruta_raiz, folder_agg, children)
+
+        # Rebuild the tree with accurate stats (still progressive, non-blocking)
+        self._build_tree()
+        self.mostrar_porcentaje_hashes()
+        n = len(videos)
+        self.lbl_count.setText(f"{n} videos")
+        self.statusBar().showMessage(f"Biblioteca lista · {n} videos", 3000)
+        # Refresh dashboard with fresh data
+        if hasattr(self, '_refresh_home_dashboard'):
+            self._refresh_home_dashboard()
+        if not self._suggestions_stop:
+            QTimer.singleShot(100, self._start_folder_suggestions_background)
+
     def _setup_folder_thumbnail_rotation(self):
         self._folder_thumb_timer = QTimer(self)
         self._folder_thumb_timer.setInterval(60000)
@@ -6088,13 +6376,19 @@ class VideoBrowserApp(QMainWindow):
         while self._tree_build_queue and processed < item_limit:
             parent_item, carpeta, dirs, idx = self._tree_build_queue.popleft()
             if dirs is None:
-                try:
-                    dirs = sorted(
-                        [d for d in carpeta.iterdir() if d.is_dir() and not d.name.startswith('.')],
-                        key=lambda x: x.name.lower()
-                    )
-                except (PermissionError, OSError):
-                    dirs = []
+                # Use pre-built cache if available (avoids disk I/O per node)
+                cached_children = self._tree_cache_children
+                if cached_children is not None:
+                    cur_norm = str(carpeta).replace('\\', '/').rstrip('/')
+                    dirs = [Path(p) for p in cached_children.get(cur_norm, [])]
+                else:
+                    try:
+                        dirs = sorted(
+                            [d for d in carpeta.iterdir() if d.is_dir() and not d.name.startswith('.')],
+                            key=lambda x: x.name.lower()
+                        )
+                    except (PermissionError, OSError):
+                        dirs = []
                 idx = 0
 
             while idx < len(dirs):
@@ -7482,19 +7776,18 @@ class VideoBrowserApp(QMainWindow):
             self.idle_hash_queue = []
             self.idle_hash_count = 0
             self.lbl_ruta.setText(str(self.ruta_raiz))
-            self._show_loading(f"Cargando {self.ruta_raiz.name}…")
-            try:
-                self._scan()
-                self._build_tree()
-                self._refresh_list()
-                self.mostrar_porcentaje_hashes()
-                self._notify(f"Carpeta cargada: {self.ruta_raiz.name}")
-            except Exception as e:
-                LOGGER.exception("Error cargando carpeta raíz: %s", e)
-                QMessageBox.critical(self, "Error", f"No se pudo cargar la carpeta:\n{e}")
-            finally:
-                # Never block the UI behind the loading overlay.
-                self._hide_loading()
+            # Try to load tree cache for instant tree display
+            cache = self._load_tree_cache(self.ruta_raiz)
+            if cache:
+                self._apply_tree_cache(cache)
+            else:
+                self.folder_agg_cache = {}
+                self._tree_cache_children = None
+            self._build_tree()
+            self._refresh_list()
+            self._notify(f"Carpeta cargada: {self.ruta_raiz.name}")
+            # Full scan runs in background — UI stays responsive
+            self._start_background_scan(self.ruta_raiz)
 
     def _scan(self):
         if not self.ruta_raiz:
@@ -12015,14 +12308,22 @@ def main():
         ruta_arg = Path(args[0]).expanduser()
         if ruta_arg.is_dir():
             def _load_initial_root():
-                w.statusBar().showMessage("Cargando estructura inicial...", 0)
                 w.ruta_raiz = ruta_arg
                 w._startup_select_folder = ruta_arg
                 w.lbl_ruta.setText(str(ruta_arg))
-                w._scan()
+                # Load tree cache for instant tree population (no disk wait)
+                cache = w._load_tree_cache(ruta_arg)
+                if cache:
+                    w._apply_tree_cache(cache)
+                    w.statusBar().showMessage("Árbol cargado desde caché · escaneando en segundo plano…", 0)
+                else:
+                    w.folder_agg_cache = {}
+                    w._tree_cache_children = None
+                    w.statusBar().showMessage("Cargando estructura…", 0)
                 w._build_tree()
-                w.mostrar_porcentaje_hashes()
-            # Let the window render first; heavy disk scan starts right after.
+                # Heavy scan runs off the UI thread
+                w._start_background_scan(ruta_arg)
+            # Let the window render first; then start.
             QTimer.singleShot(100, _load_initial_root)
         else:
             LOGGER.warning("Ruta no válida al arrancar: %s", ruta_arg)
