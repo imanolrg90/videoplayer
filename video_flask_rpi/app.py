@@ -26,7 +26,7 @@ FOLDER_VIEWS_LOG_BASENAME = os.getenv("FOLDER_VIEWS_LOG_BASENAME", "folder_views
 THUMB_CACHE_DIR = (Path(__file__).resolve().parent / "thumb_cache").resolve()
 FFMPEG_PATH = os.getenv("FFMPEG_PATH", "/usr/bin/ffmpeg").strip()
 APP_USERNAME = os.getenv("APP_USERNAME", "admin")
-APP_PASSWORD = os.getenv("APP_PASSWORD", "change-this-password")
+APP_PASSWORD = "MegaGengar"
 PRIVACY_UNLOCK_PASSWORD = os.getenv("PRIVACY_UNLOCK_PASSWORD", "0000")
 
 app = Flask(__name__)
