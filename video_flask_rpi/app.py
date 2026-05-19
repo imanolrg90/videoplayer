@@ -18,7 +18,7 @@ load_dotenv()
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".wmv"}
 
-MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "/mnt/media_share")).resolve()
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", "F:/ORACLE/NETWORK")).resolve()
 DESKTOP_DB_PATH = Path(os.getenv("DESKTOP_DB_PATH", "./videos.db")).resolve()
 APP_LOG_PATH = Path(os.getenv("APP_LOG_PATH", "./LOG/abrearch_premium.log")).resolve()
 FOLDER_VIEWS_LOG_DIR = Path(os.getenv("FOLDER_VIEWS_LOG_DIR", str(APP_LOG_PATH.parent))).resolve()
