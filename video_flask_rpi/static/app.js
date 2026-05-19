@@ -46,6 +46,8 @@ const watchedBtn = document.getElementById("watchedBtn");
 const deleteBtn = document.getElementById("deleteBtn");
 const repeatBtn = document.getElementById("repeatBtn");
 const muteBtn = document.getElementById("muteBtn");
+const autoBtn = document.getElementById("autoBtn");
+const autoIntervalSelect = document.getElementById("autoIntervalSelect");
 const volumeSlider = document.getElementById("volumeSlider");
 const logModal = document.getElementById("logModal");
 const logContent = document.getElementById("logContent");
@@ -67,6 +69,10 @@ let repeatEnabled = false;
 let privacyLocked = false;
 let fsHideTimer = null;
 let selectedTopic = "all";
+let autoMode = false;
+let autoTimer = null;
+let autoCountdownTimer = null;
+let autoCountdown = 0;
 
 function formatTime(value) {
   const sec = Math.max(0, Math.floor(Number(value || 0)));
@@ -590,6 +596,53 @@ function playRandomFromList() {
   playSelected();
 }
 
+function playAutoNext() {
+  if (!filteredVideos.length) return;
+  const i = Math.floor(Math.random() * filteredVideos.length);
+  selectedVideo = filteredVideos[i];
+  // renderVideos() is intentionally skipped for speed; just update controls
+  updateSelectionUi();
+  videoPlayer.src = `/api/stream?path=${encodeURIComponent(selectedVideo.relative_path)}`;
+  videoPlayer.load();
+  videoPlayer.play().catch(() => {});
+}
+
+function scheduleAutoNext() {
+  if (autoTimer) clearTimeout(autoTimer);
+  if (autoCountdownTimer) clearInterval(autoCountdownTimer);
+  const secs = Number(autoIntervalSelect.value) || 10;
+  autoCountdown = secs;
+  setStatus(`Auto ▶ siguiente en ${autoCountdown}s — ${selectedVideo ? selectedVideo.name : ""}`);
+  autoCountdownTimer = setInterval(() => {
+    autoCountdown = Math.max(0, autoCountdown - 1);
+    setStatus(`Auto ▶ siguiente en ${autoCountdown}s — ${selectedVideo ? selectedVideo.name : ""}`);
+  }, 1000);
+  autoTimer = setTimeout(() => {
+    if (autoCountdownTimer) { clearInterval(autoCountdownTimer); autoCountdownTimer = null; }
+    if (!autoMode) return;
+    playAutoNext();
+    scheduleAutoNext();
+  }, secs * 1000);
+}
+
+function startAutoMode() {
+  if (!filteredVideos.length) { setStatus("No hay videos para modo auto."); return; }
+  autoMode = true;
+  autoBtn.classList.add("active");
+  autoBtn.textContent = "Auto: ON";
+  playAutoNext();
+  scheduleAutoNext();
+}
+
+function stopAutoMode() {
+  autoMode = false;
+  autoBtn.classList.remove("active");
+  autoBtn.textContent = "Auto: OFF";
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  if (autoCountdownTimer) { clearInterval(autoCountdownTimer); autoCountdownTimer = null; }
+  setStatus("Modo auto desactivado.");
+}
+
 async function updateSelectedState(payload) {
   if (!selectedVideo) return;
   const query = new URLSearchParams({ path: selectedVideo.relative_path });
@@ -732,6 +785,9 @@ repeatBtn.addEventListener("click", () => {
   repeatEnabled = !repeatEnabled;
   updateSelectionUi();
 });
+autoBtn.addEventListener("click", () => {
+  if (autoMode) stopAutoMode(); else startAutoMode();
+});
 muteBtn.addEventListener("click", () => {
   videoPlayer.muted = !videoPlayer.muted;
   updateSelectionUi();
@@ -772,6 +828,13 @@ document.addEventListener("fullscreenchange", () => {
 videoPlayer.addEventListener("ended", async () => {
   const finishedPath = selectedVideo ? selectedVideo.relative_path : "";
   await markViewedOnEnd(finishedPath).catch(() => {});
+  if (autoMode) {
+    if (autoTimer) clearTimeout(autoTimer);
+    if (autoCountdownTimer) { clearInterval(autoCountdownTimer); autoCountdownTimer = null; }
+    playAutoNext();
+    scheduleAutoNext();
+    return;
+  }
   if (repeatEnabled) {
     playSelected();
     return;
@@ -779,7 +842,15 @@ videoPlayer.addEventListener("ended", async () => {
   playNextInList();
 });
 videoPlayer.addEventListener("timeupdate", () => syncFullscreenOverlay());
-videoPlayer.addEventListener("loadedmetadata", () => syncFullscreenOverlay());
+videoPlayer.addEventListener("loadedmetadata", () => {
+  syncFullscreenOverlay();
+  if (autoMode) {
+    const dur = Number(videoPlayer.duration || 0);
+    if (dur > 10) {
+      videoPlayer.currentTime = dur * (0.05 + Math.random() * 0.75);
+    }
+  }
+});
 
 privacyBtn.addEventListener("click", () => {
   if (privacyLocked) {

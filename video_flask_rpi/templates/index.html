@@ -109,6 +109,17 @@
             <button id="deleteBtn" class="state-btn" disabled>Borrar (diferido)</button>
             <button id="repeatBtn" class="state-btn">Repeat: OFF</button>
             <button id="muteBtn" class="state-btn">Mute: OFF</button>
+            <button id="autoBtn" class="state-btn">Auto: OFF</button>
+            <label class="auto-wrap">Cada
+              <select id="autoIntervalSelect">
+                <option value="5">5 s</option>
+                <option value="10" selected>10 s</option>
+                <option value="15">15 s</option>
+                <option value="20">20 s</option>
+                <option value="30">30 s</option>
+                <option value="60">60 s</option>
+              </select>
+            </label>
             <label class="vol-wrap">Volumen
               <input id="volumeSlider" type="range" min="0" max="100" step="1" value="100" />
             </label>

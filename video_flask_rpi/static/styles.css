@@ -453,6 +453,24 @@ button:hover {
 
 .vol-wrap input[type="range"] { width: 100%; }
 
+.auto-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.auto-wrap select {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.2rem 0.4rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
 .counter,
 .status-line {
   color: var(--muted);
