@@ -207,6 +207,20 @@ button:hover {
   border: 1px solid #3e3e3e;
   object-fit: cover;
   background: #0b0b0b;
+  flex-shrink: 0;
+}
+
+.folder-thumb-placeholder {
+  width: 48px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid #3e3e3e;
+  background: #111;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  flex-shrink: 0;
 }
 
 .folder-name {

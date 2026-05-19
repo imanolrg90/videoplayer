@@ -248,7 +248,12 @@ function renderFolders() {
     thumb.loading = "lazy";
     thumb.src = folder.thumbnail_url || `/api/thumb/folder?path=${encodeURIComponent(folder.relative_path || "")}`;
     thumb.alt = "thumb";
-    thumb.addEventListener("error", () => { thumb.style.visibility = "hidden"; });
+    thumb.addEventListener("error", () => {
+      const placeholder = document.createElement("span");
+      placeholder.className = "folder-thumb folder-thumb-placeholder";
+      placeholder.textContent = "📺";
+      thumb.replaceWith(placeholder);
+    });
 
     const name = document.createElement("span");
     name.className = "folder-name";

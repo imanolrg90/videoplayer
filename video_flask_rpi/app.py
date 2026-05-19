@@ -24,7 +24,25 @@ APP_LOG_PATH = Path(os.getenv("APP_LOG_PATH", "./LOG/abrearch_premium.log")).res
 FOLDER_VIEWS_LOG_DIR = Path(os.getenv("FOLDER_VIEWS_LOG_DIR", str(APP_LOG_PATH.parent))).resolve()
 FOLDER_VIEWS_LOG_BASENAME = os.getenv("FOLDER_VIEWS_LOG_BASENAME", "folder_views").strip() or "folder_views"
 THUMB_CACHE_DIR = (Path(__file__).resolve().parent / "thumb_cache").resolve()
-FFMPEG_PATH = os.getenv("FFMPEG_PATH", "/usr/bin/ffmpeg").strip()
+
+
+def _resolve_ffmpeg() -> str:
+    _env = os.getenv("FFMPEG_PATH", "").strip()
+    if _env and Path(_env).exists():
+        return _env
+    # Windows: try the well-known local path used by the desktop app
+    _win_candidate = Path(r"D:\projects\FINANZAS\tools\ffmpeg.exe")
+    if _win_candidate.exists():
+        return str(_win_candidate)
+    # Generic search in PATH (Linux / macOS / WSL)
+    import shutil as _shutil
+    _which = _shutil.which("ffmpeg") or _shutil.which("ffmpeg.exe")
+    if _which:
+        return _which
+    # Last resort: let the caller handle a missing binary
+    return "/usr/bin/ffmpeg"
+
+FFMPEG_PATH = _resolve_ffmpeg()
 APP_USERNAME = os.getenv("APP_USERNAME", "admin")
 APP_PASSWORD = "MegaGengar"
 PRIVACY_UNLOCK_PASSWORD = os.getenv("PRIVACY_UNLOCK_PASSWORD", "0000")
