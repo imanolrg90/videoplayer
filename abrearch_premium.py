@@ -799,6 +799,10 @@ class _VideoOnlyFullscreenWindow(QWidget):
         self.btn_fav.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_row.addWidget(self.btn_fav)
 
+        self.btn_memorable = QPushButton("📍 Memorable")
+        self.btn_memorable.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_row.addWidget(self.btn_memorable)
+
         self.btn_delete = QPushButton("🗑 Eliminar")
         self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_row.addWidget(self.btn_delete)
@@ -836,6 +840,7 @@ class _VideoOnlyFullscreenWindow(QWidget):
             self.seek_slider,
             self.volume_slider,
             self.btn_fav,
+            self.btn_memorable,
             self.btn_delete,
             self.btn_prev,
             self.btn_play_pause,
@@ -3595,6 +3600,15 @@ class VideoBrowserApp(QMainWindow):
         self._folder_icon_minute = int(time.time() // 60)
         self._startup_select_folder = None
         self._last_stats_map = {}
+        self._table_row_by_path = {}
+        self._list_render_timer = None
+        self._list_render_items = []
+        self._list_render_index = 0
+        self._list_render_chunk_size = 180
+        self._list_render_token = 0
+        self._list_render_base_folder = None
+        self._list_render_stats_map = {}
+        self._list_render_hash_set = set()
         self._folder_thumb_ids_cache = None
         self._folder_suggest_count_cache = {}
         # Caches para acelerar el escaneo en HDD: evitan miles de stat()/rglob() repetidos
@@ -3707,6 +3721,7 @@ class VideoBrowserApp(QMainWindow):
         self._setup_tree_building()
         self._setup_folder_thumbnail_rotation()
         self._setup_hover_preview()
+        self._setup_list_rendering()
         self._load_pending_file_ops()
         self._refresh_pending_ops_badge()
         # Run deferred startup ops automatically once UI/event loop is ready.
@@ -4557,6 +4572,7 @@ class VideoBrowserApp(QMainWindow):
         block8, self.dash_recent_list = _mk_dash_block("Bloque 8 · Recién añadidos")
         block9, self.dash_long_list = _mk_dash_block("Bloque 9 · Maratón largos  (>20 min)")
         block10, self.dash_forgotten_list = _mk_dash_block("Bloque 10 · Para retomar (más antiguos)")
+        block_memorable, self.dash_memorable_list = _mk_dash_block("📍 Segundos memorables")
         dash_col.addWidget(block1)
         dash_col.addWidget(block2)
         dash_col.addWidget(block3)
@@ -4567,6 +4583,7 @@ class VideoBrowserApp(QMainWindow):
         dash_col.addWidget(block8)
         dash_col.addWidget(block9)
         dash_col.addWidget(block10)
+        dash_col.addWidget(block_memorable)
         dash_col.addStretch()
         self.dashboard_scroll.setWidget(dash_host)
         top_layout.addWidget(self.dashboard_scroll, 1)
@@ -4796,6 +4813,15 @@ class VideoBrowserApp(QMainWindow):
         self.btn_fav = QPushButton("⭐ Favorito")
         self.btn_fav.clicked.connect(self.toggle_favorito_y_renombrar)
         btns.addWidget(self.btn_fav)
+
+        self.btn_memorable = QPushButton("📍 Seg. memorable")
+        self.btn_memorable.setToolTip(
+            "Guarda el segundo actual como 'segundo memorable'.\n"
+            "La próxima vez que se reproduzca este vídeo empezará en ese segundo.\n"
+            "Púlsalo de nuevo estando guardado para borrarlo."
+        )
+        self.btn_memorable.clicked.connect(self.toggle_segundo_memorable)
+        btns.addWidget(self.btn_memorable)
 
         btn_fix = QPushButton("Fijar")
         btn_fix.clicked.connect(self.fijar_carpeta)
@@ -5654,6 +5680,7 @@ class VideoBrowserApp(QMainWindow):
         fs_window = _VideoOnlyFullscreenWindow()
         fs_window.closed.connect(self._exit_fullscreen)
         fs_window.btn_fav.clicked.connect(self.toggle_favorito_y_renombrar)
+        fs_window.btn_memorable.clicked.connect(self.toggle_segundo_memorable)
         fs_window.btn_delete.clicked.connect(self.borrar_video)
         fs_window.btn_next.clicked.connect(self.proximo_video)
         fs_window.btn_prev.clicked.connect(self.video_anterior)
@@ -5681,6 +5708,8 @@ class VideoBrowserApp(QMainWindow):
             fs_window.btn_fav.setText("★ Quitar Top")
         else:
             fs_window.btn_fav.setText("★ Favorito")
+        # Sync memorable button state in fullscreen
+        self._sync_memorable_button(fs_window.btn_memorable)
         fs_window.volume_slider.setValue(self.sld_volume.value() if hasattr(self, "sld_volume") else 100)
         fs_window.volume_slider.valueChanged.connect(self._on_fs_volume_slider_changed)
         fs_window.seek_slider.sliderPressed.connect(self._on_fs_seek_slider_pressed)
@@ -6124,6 +6153,150 @@ class VideoBrowserApp(QMainWindow):
         self._hover_timer.timeout.connect(self._cycle_hover_frame)
         self.tabla.viewport().installEventFilter(self)
         self.tabla.viewport().setMouseTracking(True)
+
+    def _setup_list_rendering(self):
+        self._list_render_timer = QTimer(self)
+        self._list_render_timer.setInterval(0)
+        self._list_render_timer.timeout.connect(self._process_list_render_chunk)
+
+    def _cancel_list_rendering(self):
+        self._list_render_token += 1
+        if self._list_render_timer and self._list_render_timer.isActive():
+            self._list_render_timer.stop()
+        self._list_render_items = []
+        self._list_render_index = 0
+        self._list_render_base_folder = None
+        self._list_render_stats_map = {}
+        self._list_render_hash_set = set()
+
+    def _populate_video_table_row(self, row_idx: int, v: Path):
+        if self._list_render_base_folder is None:
+            return
+        ruta_norm = str(v).replace('\\', '/')
+        peso_bytes = self._video_size_cache.get(ruta_norm)
+        if peso_bytes is None:
+            try:
+                peso_bytes = os.path.getsize(v)
+                self._video_size_cache[ruta_norm] = int(peso_bytes)
+            except OSError:
+                peso_bytes = 0
+
+        stats = self._list_render_stats_map.get(ruta_norm, {
+            'reproducciones': 0,
+            'tiempo_visto_seg': 0,
+            'ultima_reproduccion': '',
+            'favorito': False,
+            'fue_visto': False,
+        })
+        peso_mb = peso_bytes / (1024 * 1024)
+        visto = self._item_visto_marcador(v)
+
+        thumb_item = self.tabla.item(row_idx, 0)
+        if thumb_item is None:
+            thumb_item = QTableWidgetItem()
+            self.tabla.setItem(row_idx, 0, thumb_item)
+        thumb_item.setData(Qt.ItemDataRole.UserRole, str(v))
+        thumb_data = self._list_render_thumb_map.get(ruta_norm) if hasattr(self, "_list_render_thumb_map") else None
+        if thumb_data:
+            pm = QPixmap()
+            pm.loadFromData(QByteArray(thumb_data))
+            if not pm.isNull():
+                badge = self._duration_badge_text(v, allow_probe=False) if v.suffix.lower() in EXTENSIONES_VIDEO else ""
+                progress_ratio = None
+                if v.suffix.lower() in EXTENSIONES_VIDEO:
+                    dur_secs = self._duration_seconds_cached(v, allow_probe=False)
+                    if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
+                        progress_ratio = max(
+                            0.0,
+                            min(1.0, float(int(stats.get('tiempo_visto_seg', 0) or 0)) / float(dur_secs)),
+                        )
+                thumb_item.setIcon(
+                    self._make_youtube_thumb_icon(
+                        pm,
+                        self.tabla.iconSize(),
+                        badge_text=badge,
+                        progress_ratio=progress_ratio,
+                    )
+                )
+        elif v.suffix.lower() in EXTENSIONES_IMAGEN:
+            pm = QPixmap(str(v))
+            if not pm.isNull():
+                thumb_item.setIcon(self._make_youtube_thumb_icon(pm, self.tabla.iconSize()))
+
+        nombre_rel = str(v.relative_to(self._list_render_base_folder)).replace("\\", "/")
+        name_item = QTableWidgetItem(nombre_rel)
+        name_item.setToolTip(str(v))
+        self.tabla.setItem(row_idx, 1, name_item)
+
+        item_v = QTableWidgetItem()
+        item_v.setData(Qt.ItemDataRole.DisplayRole, stats['reproducciones'])
+        self.tabla.setItem(row_idx, 2, item_v)
+
+        item_t = QTableWidgetItem()
+        item_t.setData(Qt.ItemDataRole.DisplayRole, stats['tiempo_visto_seg'] // 60)
+        item_t.setText(f"{stats['tiempo_visto_seg'] // 60}m")
+        self.tabla.setItem(row_idx, 3, item_t)
+
+        item_p = QTableWidgetItem()
+        item_p.setData(Qt.ItemDataRole.DisplayRole, int(peso_bytes))
+        if peso_mb >= 1024:
+            item_p.setText(f"{peso_mb/1024:.1f} GB")
+        else:
+            item_p.setText(f"{peso_mb:.0f} MB")
+        self.tabla.setItem(row_idx, 4, item_p)
+
+        self.tabla.setItem(row_idx, 5, QTableWidgetItem(visto))
+
+        tiene = (v.suffix.lower() in EXTENSIONES_VIDEO) and (ruta_norm in self._list_render_hash_set)
+        hash_item = QTableWidgetItem("🟢" if tiene else "")
+        hash_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tabla.setItem(row_idx, 6, hash_item)
+
+        if ruta_norm in self.duplicate_paths:
+            rojo = QColor("#d11a2a")
+            for c in range(1, 7):
+                it = self.tabla.item(row_idx, c)
+                if it:
+                    it.setForeground(rojo)
+        elif visto == "✓":
+            verde = QColor("#27ae60")
+            for c in range(1, 7):
+                it = self.tabla.item(row_idx, c)
+                if it:
+                    it.setForeground(verde)
+
+    def _process_list_render_chunk(self):
+        if not self._list_render_items:
+            if self._list_render_timer and self._list_render_timer.isActive():
+                self._list_render_timer.stop()
+            return
+
+        total = len(self._list_render_items)
+        if self._list_render_index >= total:
+            if self._list_render_timer and self._list_render_timer.isActive():
+                self._list_render_timer.stop()
+            self.tabla.setSortingEnabled(True)
+            self._apply_table_filter()
+            self.statusBar().showMessage(f"Carpeta cargada: {total} elementos", 1200)
+            self._list_render_items = []
+            return
+
+        self.tabla.setUpdatesEnabled(False)
+        start = self._list_render_index
+        end = min(total, start + int(self._list_render_chunk_size))
+        for r in range(start, end):
+            self._populate_video_table_row(r, self._list_render_items[r])
+        self._list_render_index = end
+        self.tabla.setUpdatesEnabled(True)
+        self.tabla.viewport().update()
+
+        if self._list_render_index >= total:
+            if self._list_render_timer and self._list_render_timer.isActive():
+                self._list_render_timer.stop()
+            self.tabla.setSortingEnabled(True)
+            self._apply_table_filter()
+            self.statusBar().showMessage(f"Carpeta cargada: {total} elementos", 1200)
+            self._list_render_items = []
 
     def _toggle_sidebar(self):
         tree = getattr(self, "tree", None)
@@ -8321,9 +8494,11 @@ class VideoBrowserApp(QMainWindow):
     # ── Lista de videos ──
 
     def _refresh_list(self):
+        self._cancel_list_rendering()
         self._finish_thumb_progress()
         self.tabla.setSortingEnabled(False)
         self.tabla.setRowCount(0)
+        self._table_row_by_path = {}
         self.video_elegido = None
         self.lbl_detail.setText("Selecciona un video para ver detalles y reproducir")
         if not self.carpeta_actual:
@@ -8371,7 +8546,6 @@ class VideoBrowserApp(QMainWindow):
         if not items:
             self.lbl_detail.setText("No hay elementos en esta carpeta")
             self._notify("Carpeta sin elementos", 1800)
-        sin_thumb = []
         # Batch fetches: una sola consulta por tipo en lugar de 4 por video.
         # Esto es crítico en HDD porque evita miles de round-trips a SQLite.
         rutas_str = [str(v) for v in items]
@@ -8379,115 +8553,25 @@ class VideoBrowserApp(QMainWindow):
         thumbs_map = self.db.obtener_miniaturas_batch(rutas_str)
         rutas_video = [str(v) for v in items if v.suffix.lower() in EXTENSIONES_VIDEO]
         hash_set = self.db.obtener_rutas_con_hash(rutas_video) if rutas_video else set()
-        _stats_default = {
-            'reproducciones': 0, 'tiempo_visto_seg': 0,
-            'ultima_reproduccion': '', 'favorito': False, 'fue_visto': False,
-        }
-        self.tabla.setUpdatesEnabled(False)
-        self.tabla.blockSignals(True)
         self.tabla.setRowCount(len(items))
-        for r, v in enumerate(items):
-            ruta_norm = str(v).replace('\\', '/')
-            peso_bytes = self._video_size_cache.get(ruta_norm)
-            if peso_bytes is None:
-                try:
-                    peso_bytes = os.path.getsize(v)
-                    self._video_size_cache[ruta_norm] = int(peso_bytes)
-                except OSError:
-                    peso_bytes = 0
-            stats = stats_map.get(ruta_norm, _stats_default)
-            peso_mb = peso_bytes / (1024 * 1024)
-            visto = self._item_visto_marcador(v)
-
-            # Col 0: miniatura
-            thumb_item = QTableWidgetItem()
-            thumb_item.setData(Qt.ItemDataRole.UserRole, str(v))
-            thumb_data = thumbs_map.get(ruta_norm)
-            if thumb_data:
-                pm = QPixmap()
-                pm.loadFromData(QByteArray(thumb_data))
-                if not pm.isNull():
-                    badge = self._duration_badge_text(v, allow_probe=False) if v.suffix.lower() in EXTENSIONES_VIDEO else ""
-                    progress_ratio = None
-                    if v.suffix.lower() in EXTENSIONES_VIDEO:
-                        dur_secs = self._duration_seconds_cached(v, allow_probe=False)
-                        if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
-                            progress_ratio = max(
-                                0.0,
-                                min(1.0, float(int(stats.get('tiempo_visto_seg', 0) or 0)) / float(dur_secs)),
-                            )
-                    thumb_item.setIcon(
-                        self._make_youtube_thumb_icon(
-                            pm,
-                            self.tabla.iconSize(),
-                            badge_text=badge,
-                            progress_ratio=progress_ratio,
-                        )
-                    )
-            else:
-                if v.suffix.lower() in EXTENSIONES_VIDEO:
-                    sin_thumb.append(v)
-                elif v.suffix.lower() in EXTENSIONES_IMAGEN:
-                    pm = QPixmap(str(v))
-                    if not pm.isNull():
-                        thumb_item.setIcon(self._make_youtube_thumb_icon(pm, self.tabla.iconSize()))
-            self.tabla.setItem(r, 0, thumb_item)
-
-            # Col 1: nombre
-            nombre_rel = str(v.relative_to(self.carpeta_actual)).replace("\\", "/")
-            name_item = QTableWidgetItem(nombre_rel)
-            name_item.setToolTip(str(v))
-            self.tabla.setItem(r, 1, name_item)
-
-            # Col 2: vistas (numérico para ordenar)
-            item_v = QTableWidgetItem()
-            item_v.setData(Qt.ItemDataRole.DisplayRole, stats['reproducciones'])
-            self.tabla.setItem(r, 2, item_v)
-
-            # Col 3: tiempo acumulado
-            item_t = QTableWidgetItem()
-            item_t.setData(Qt.ItemDataRole.DisplayRole, stats['tiempo_visto_seg'] // 60)
-            item_t.setText(f"{stats['tiempo_visto_seg'] // 60}m")
-            self.tabla.setItem(r, 3, item_t)
-
-            # Col 4: peso
-            item_p = QTableWidgetItem()
-            item_p.setData(Qt.ItemDataRole.DisplayRole, int(peso_bytes))
-            if peso_mb >= 1024:
-                item_p.setText(f"{peso_mb/1024:.1f} GB")
-            else:
-                item_p.setText(f"{peso_mb:.0f} MB")
-            self.tabla.setItem(r, 4, item_p)
-
-            # Col 5: visto
-            self.tabla.setItem(r, 5, QTableWidgetItem(visto))
-
-            # Col 6: hash (consultado en lote arriba)
-            tiene = (v.suffix.lower() in EXTENSIONES_VIDEO) and (ruta_norm in hash_set)
-            hash_item = QTableWidgetItem("🟢" if tiene else "")
-            hash_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.tabla.setItem(r, 6, hash_item)
-
-            if ruta_norm in self.duplicate_paths:
-                rojo = QColor("#d11a2a")
-                for c in range(1, 7):
-                    it = self.tabla.item(r, c)
-                    if it:
-                        it.setForeground(rojo)
-            elif visto == "✓":
-                verde = QColor("#27ae60")
-                for c in range(1, 7):
-                    it = self.tabla.item(r, c)
-                    if it:
-                        it.setForeground(verde)
-
-        self.tabla.blockSignals(False)
-        self.tabla.setUpdatesEnabled(True)
-        self.tabla.viewport().update()
-        self.tabla.setSortingEnabled(True)
+        self._table_row_by_path = {str(v): idx for idx, v in enumerate(items)}
+        self._list_render_items = items
+        self._list_render_index = 0
+        self._list_render_base_folder = Path(self.carpeta_actual)
+        self._list_render_stats_map = stats_map
+        self._list_render_hash_set = set(hash_set)
+        self._list_render_thumb_map = thumbs_map
         self._last_stats_map = stats_map
-        self._apply_table_filter()
         self._refresh_visual_recommendations(items, stats_map, thumbs_map)
+        self.statusBar().showMessage(f"Cargando lista... 0/{len(items)}", 0)
+        self._process_list_render_chunk()
+        if self._list_render_items and self._list_render_index < len(self._list_render_items):
+            self._list_render_timer.start()
+
+        sin_thumb = [
+            v for v in items
+            if v.suffix.lower() in EXTENSIONES_VIDEO and str(v).replace('\\', '/') not in thumbs_map
+        ]
         if sin_thumb and self.ffprobe_path:
             self._gen_thumbs(sin_thumb)
         # La sincronización de metadatos se ejecuta automáticamente junto al hash en background.
@@ -8794,30 +8878,34 @@ class VideoBrowserApp(QMainWindow):
         self.db.guardar_miniatura(ruta_str, data)
         self.thumb_done += 1
         self._update_thumb_progress(Path(ruta_str).name)
-        for i in range(self.tabla.rowCount()):
-            item = self.tabla.item(i, 0)
-            if item and item.data(Qt.ItemDataRole.UserRole) == ruta_str:
-                pm = QPixmap()
-                pm.loadFromData(QByteArray(data))
-                if not pm.isNull():
-                    ruta = Path(ruta_str)
-                    badge = self._duration_badge_text(ruta, allow_probe=False) if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""
-                    progress_ratio = None
-                    if ruta.suffix.lower() in EXTENSIONES_VIDEO:
-                        dur_secs = self._duration_seconds_cached(ruta, allow_probe=False)
-                        if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
-                            stats = getattr(self, "_last_stats_map", {}).get(ruta_str, {})
-                            seen_secs = int(stats.get('tiempo_visto_seg', 0) or 0)
-                            progress_ratio = max(0.0, min(1.0, float(seen_secs) / float(dur_secs)))
-                    item.setIcon(
-                        self._make_youtube_thumb_icon(
-                            pm,
-                            self.tabla.iconSize(),
-                            badge_text=badge,
-                            progress_ratio=progress_ratio,
-                        )
-                    )
-                break
+        row_idx = self._table_row_by_path.get(ruta_str)
+        if row_idx is None or row_idx >= self.tabla.rowCount():
+            return
+        item = self.tabla.item(row_idx, 0)
+        if item is None:
+            item = QTableWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, ruta_str)
+            self.tabla.setItem(row_idx, 0, item)
+        pm = QPixmap()
+        pm.loadFromData(QByteArray(data))
+        if not pm.isNull():
+            ruta = Path(ruta_str)
+            badge = self._duration_badge_text(ruta, allow_probe=False) if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""
+            progress_ratio = None
+            if ruta.suffix.lower() in EXTENSIONES_VIDEO:
+                dur_secs = self._duration_seconds_cached(ruta, allow_probe=False)
+                if isinstance(dur_secs, int) and dur_secs > 0 and dur_secs < 10**9:
+                    stats = getattr(self, "_last_stats_map", {}).get(ruta_str, {})
+                    seen_secs = int(stats.get('tiempo_visto_seg', 0) or 0)
+                    progress_ratio = max(0.0, min(1.0, float(seen_secs) / float(dur_secs)))
+            item.setIcon(
+                self._make_youtube_thumb_icon(
+                    pm,
+                    self.tabla.iconSize(),
+                    badge_text=badge,
+                    progress_ratio=progress_ratio,
+                )
+            )
 
     @pyqtSlot()
     def _on_thumb_thread_finished(self):
@@ -9703,6 +9791,7 @@ class VideoBrowserApp(QMainWindow):
                 self.dash_recent_list,
                 self.dash_long_list,
                 self.dash_forgotten_list,
+                self.dash_memorable_list,
             ):
                 w.clear()
             return
@@ -9720,6 +9809,7 @@ class VideoBrowserApp(QMainWindow):
                 self.dash_recent_list,
                 self.dash_long_list,
                 self.dash_forgotten_list,
+                self.dash_memorable_list,
             ):
                 w.clear()
             return
@@ -9798,9 +9888,15 @@ class VideoBrowserApp(QMainWindow):
         long_videos = self._build_long_videos(pool, stats_map, limit=18)
         forgotten_videos = self._build_forgotten_videos(pool, stats_map, limit=18)
 
+        # Segundos memorables: obtener todos los guardados y filtrar los que existen en pool
+        pool_set = {str(v).replace('\\', '/'): v for v in pool}
+        memorable_rows = self.db.obtener_todos_segundos_memorables()
+        memorable_videos = [pool_set[r['ruta']] for r in memorable_rows if r['ruta'] in pool_set]
+
         selected = (
             recommended + last_seen + channels_mix + unreviewed + channels_least + discovery
             + channel_representatives + short_videos + recent_added + long_videos + forgotten_videos
+            + memorable_videos
         )
         want_paths = [str(v) for v in selected]
         thumbs_map = self.db.obtener_miniaturas_batch(want_paths) if want_paths else {}
@@ -9816,6 +9912,7 @@ class VideoBrowserApp(QMainWindow):
         self._populate_dashboard_strip(self.dash_recent_list, recent_added, thumbs_map, stats_map_dash, "recent_added")
         self._populate_dashboard_strip(self.dash_long_list, long_videos, thumbs_map, stats_map_dash, "long")
         self._populate_dashboard_strip(self.dash_forgotten_list, forgotten_videos, thumbs_map, stats_map_dash, "forgotten")
+        self._populate_dashboard_strip(self.dash_memorable_list, memorable_videos, thumbs_map, stats_map_dash, "memorable")
 
     def _on_dashboard_item_clicked(self, item: QListWidgetItem):
         if not item:
@@ -10292,6 +10389,8 @@ class VideoBrowserApp(QMainWindow):
             f"📁 {carpeta_txt}"
         )
         self.btn_fav.setText("💔 Quitar Top" if self.video_elegido.name.lower().startswith("top ") else "⭐ Favorito")
+        # Sync memorable button
+        self._sync_memorable_button()
         # seleccionar en la tabla si existe
         for i in range(self.tabla.rowCount()):
             it = self.tabla.item(i, 0)
@@ -10309,6 +10408,14 @@ class VideoBrowserApp(QMainWindow):
         self._active_ruta_reproduccion = ruta_str
         self.player_thread = _EmbeddedPlaybackState(ruta_str)
         self.media_player.setSource(QUrl.fromLocalFile(ruta_str))
+        # Si no hay seek aleatorio pendiente, aplicar segundo memorable si existe
+        if self._pending_random_seek_ratio is None:
+            ruta_norm = ruta_str.replace("\\", "/")
+            mem_ms = self.db.obtener_segundo_memorable(ruta_norm)
+            if mem_ms is not None and mem_ms > 0:
+                self._pending_seek_ms = mem_ms
+                self._pending_seek_ms_tries = 8
+                self._pending_seek_ms_scheduled = False
         self.media_player.play()
         self._restart_player_autonext_timer()
         self._notify(f"Reproduciendo: {self.video_elegido.name}")
@@ -11425,6 +11532,41 @@ class VideoBrowserApp(QMainWindow):
         self._notify("Favorito guardado para aplicar al iniciar la app", 3500)
 
     # ── Fijar / Vetar ──
+
+    def toggle_segundo_memorable(self):
+        """Guarda el segundo actual como memorable, o lo elimina si ya existe."""
+        if not self.video_elegido or not self.video_elegido.exists():
+            self._notify("No hay vídeo activo", 1800)
+            return
+        if self.video_elegido.suffix.lower() not in EXTENSIONES_VIDEO:
+            return
+        ruta_str = str(self.video_elegido).replace("\\", "/")
+        existente = self.db.obtener_segundo_memorable(ruta_str)
+        if existente is not None:
+            # Ya tiene memorable → borrar (toggle)
+            self.db.eliminar_segundo_memorable(ruta_str)
+            self._sync_memorable_button()
+            self._notify("Segundo memorable eliminado", 1800)
+        else:
+            ms = int(self.media_player.position())
+            self.db.guardar_segundo_memorable(ruta_str, ms)
+            self._sync_memorable_button()
+            self._notify(f"Segundo memorable guardado: {self._fmt_ms(ms)}", 2400)
+
+    def _sync_memorable_button(self, btn=None):
+        """Actualiza el texto del botón memorable según el estado actual del vídeo."""
+        has_memorable = False
+        if self.video_elegido and self.video_elegido.exists():
+            ruta_str = str(self.video_elegido).replace("\\", "/")
+            has_memorable = self.db.obtener_segundo_memorable(ruta_str) is not None
+        if btn is None:
+            btn = getattr(self, "btn_memorable", None)
+        if btn is not None:
+            btn.setText("📍 Memorable ✓" if has_memorable else "📍 Seg. memorable")
+        # Also sync the fullscreen window button
+        fsw = getattr(self, "_video_only_fs_window", None)
+        if fsw is not None and hasattr(fsw, "btn_memorable") and fsw.btn_memorable is not btn:
+            fsw.btn_memorable.setText("📍 Memorable ✓" if has_memorable else "📍 Memorable")
 
     def fijar_carpeta(self):
         if not self.video_elegido:

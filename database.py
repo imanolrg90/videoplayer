@@ -256,6 +256,15 @@ class VideoDatabase:
             )
         """)
 
+        # Segundos memorables: un segundo de inicio por video
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS video_memorable_seconds (
+                ruta TEXT PRIMARY KEY,
+                segundo_ms INTEGER NOT NULL DEFAULT 0,
+                fecha TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         # Índices para acelerar consultas frecuentes (sobre todo en HDD).
         # Las columnas UNIQUE ya tienen índice implícito; folder_thumbnails.carpeta no.
         try:
@@ -307,6 +316,71 @@ class VideoDatabase:
         # Migrar datos de JSON si existen
         self._migrar_datos_json()
     
+    # ── Segundos memorables ────────────────────────────────────────────────
+
+    def guardar_segundo_memorable(self, ruta, segundo_ms: int):
+        """Guarda (o actualiza) el segundo memorable de un video (en ms)."""
+        cursor = self.conn.cursor()
+        ruta_str = str(ruta).replace("\\", "/")
+        cursor.execute("""
+            INSERT INTO video_memorable_seconds (ruta, segundo_ms)
+            VALUES (?, ?)
+            ON CONFLICT(ruta) DO UPDATE SET
+                segundo_ms = excluded.segundo_ms,
+                fecha = CURRENT_TIMESTAMP
+        """, (ruta_str, max(0, int(segundo_ms))))
+        self.conn.commit()
+
+    def obtener_segundo_memorable(self, ruta) -> int | None:
+        """Devuelve el segundo memorable en ms o None si no existe."""
+        cursor = self.conn.cursor()
+        ruta_str = str(ruta).replace("\\", "/")
+        cursor.execute(
+            "SELECT segundo_ms FROM video_memorable_seconds WHERE ruta = ?",
+            (ruta_str,)
+        )
+        row = cursor.fetchone()
+        return int(row['segundo_ms']) if row else None
+
+    def eliminar_segundo_memorable(self, ruta):
+        """Elimina el segundo memorable de un video."""
+        cursor = self.conn.cursor()
+        ruta_str = str(ruta).replace("\\", "/")
+        cursor.execute(
+            "DELETE FROM video_memorable_seconds WHERE ruta = ?",
+            (ruta_str,)
+        )
+        self.conn.commit()
+
+    def obtener_todos_segundos_memorables(self):
+        """Devuelve lista de dicts {ruta, segundo_ms} ordenada por fecha desc."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "SELECT ruta, segundo_ms FROM video_memorable_seconds ORDER BY fecha DESC"
+        )
+        return [{'ruta': row['ruta'], 'segundo_ms': int(row['segundo_ms'])}
+                for row in cursor.fetchall()]
+
+    def obtener_segundos_memorables_batch(self, rutas):
+        """Devuelve dict {ruta_norm: segundo_ms} para una lista de rutas."""
+        if not rutas:
+            return {}
+        cursor = self.conn.cursor()
+        norm = [str(r).replace("\\", "/") for r in rutas]
+        result = {}
+        chunk = 500
+        for i in range(0, len(norm), chunk):
+            sub = norm[i:i + chunk]
+            placeholders = ",".join("?" * len(sub))
+            cursor.execute(
+                f"SELECT ruta, segundo_ms FROM video_memorable_seconds "
+                f"WHERE ruta IN ({placeholders})",
+                sub,
+            )
+            for row in cursor.fetchall():
+                result[row['ruta']] = int(row['segundo_ms'])
+        return result
+
     def _migrar_datos_json(self):
         """Migra datos de archivos JSON a la base de datos."""
         json_stats = "video_stats.json"
