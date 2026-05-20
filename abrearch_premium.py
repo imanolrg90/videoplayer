@@ -3750,6 +3750,8 @@ class VideoBrowserApp(QMainWindow):
         self.duplicate_paths = set()
         self.duplicate_map = {}
         self.duplicate_folder_prefixes = set()
+        self.duplicate_folder_prefixes_video = set()
+        self.duplicate_folder_prefixes_image = set()
         self.folder_agg_cache = {}
         self.folder_icon_cache = {}
         self._folder_icon_minute = int(time.time() // 60)
