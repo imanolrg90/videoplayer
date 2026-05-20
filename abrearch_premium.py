@@ -11149,21 +11149,225 @@ class VideoBrowserApp(QMainWindow):
         return "\n".join(lines)
 
     def _show_pending_ops_dialog(self):
-        """Show pending operations detail in a read-only dialog."""
-        text = self._build_pending_ops_report()
+        """Show pending operations in an interactive dialog allowing removal of individual items."""
+        self._load_pending_file_ops()
+        try:
+            pending_rwd = list(self.db.obtener_pending_renames())
+        except Exception:
+            pending_rwd = []
+        pending_delete = sorted(getattr(self, "_pending_delete_paths", set()) or set())
+        pending_fav = dict(getattr(self, "_pending_fav_renames", {}) or {})
+        pending_photo_fav = self._obtener_pending_photo_fav_startup()
+        pending_meta = self._get_pending_metadata_sync_paths()
+        pending_meta_fail = self._get_pending_metadata_failures()
+        pending_meta_dead = self._get_pending_metadata_deadletter()
+
         dlg = QDialog(self)
-        dlg.setWindowTitle("Detalle de pendientes")
+        dlg.setWindowTitle("Gestionar operaciones pendientes")
         dlg.resize(1200, 760)
         lay = QVBoxLayout(dlg)
-        box = QPlainTextEdit(dlg)
-        box.setReadOnly(True)
-        box.setPlainText(text)
-        lay.addWidget(box)
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dlg)
-        btns.rejected.connect(dlg.reject)
-        btns.accepted.connect(dlg.accept)
-        lay.addWidget(btns)
+
+        info_lbl = QLabel(
+            "Marca los elementos que quieras <b>quitar de la cola</b> y pulsa «Quitar seleccionados»."
+            "  Esta acción solo elimina la entrada de la cola; no ejecuta ni deshace la operación."
+        )
+        info_lbl.setWordWrap(True)
+        lay.addWidget(info_lbl)
+
+        tree = QTreeWidget()
+        tree.setHeaderLabels(["Operación / Ruta", "Detalle"])
+        tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        lay.addWidget(tree)
+
+        cat_nodes = []
+
+        def add_category(label, items_data):
+            """items_data: list of (display_main, display_detail, cat_key, item_key)"""
+            cat = QTreeWidgetItem(tree, [f"{label}  ({len(items_data)})", ""])
+            cat.setExpanded(bool(items_data))
+            cat.setFlags(cat.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            cat.setCheckState(0, Qt.CheckState.Unchecked)
+            cat.setData(0, Qt.ItemDataRole.UserRole, None)
+            for main, detail, ck, ik in items_data:
+                child = QTreeWidgetItem(cat, [main, detail])
+                child.setFlags(child.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                child.setCheckState(0, Qt.CheckState.Unchecked)
+                child.setData(0, Qt.ItemDataRole.UserRole, (ck, ik))
+            cat_nodes.append(cat)
+
+        rwd_items = [(p, "", "rwd", p) for p in pending_rwd]
+        del_items = [(p, "", "borrar", p) for p in pending_delete]
+        fav_items = [
+            (old_p, f"→ {new_p}", "top", old_p)
+            for old_p, new_p in sorted(pending_fav.items())
+        ]
+        photo_fav_items = [
+            (r.get("old", ""), f"→ {r.get('new', '')}", "top_foto", r.get("old", ""))
+            for r in pending_photo_fav
+        ]
+        meta_items = []
+        for p in pending_meta:
+            tries = int(pending_meta_fail.get(p, 0))
+            detail = f"fallos: {tries}/{self._pending_metadata_max_attempts}" if tries > 0 else ""
+            meta_items.append((p, detail, "meta", p))
+        dead_items = [
+            (
+                str(row.get("ruta", "")),
+                f"intentos: {row.get('intentos', 0)} | {row.get('when', '')} | {row.get('error', '')}",
+                "meta_dead",
+                str(row.get("ruta", "")),
+            )
+            for row in pending_meta_dead
+        ]
+
+        add_category("[RWD] Renombrados pendientes", rwd_items)
+        add_category("[BORRAR] Eliminaciones pendientes", del_items)
+        add_category("[TOP] Favoritos vídeo pendientes", fav_items)
+        add_category("[TOP_FOTO] Favoritos foto pendientes", photo_fav_items)
+        add_category("[METADATOS] Sync pendientes", meta_items)
+        add_category("[METADATOS BLOQUEADOS] Deadletter", dead_items)
+
+        def on_item_changed(item, col):
+            if col != 0:
+                return
+            if item.data(0, Qt.ItemDataRole.UserRole) is None:
+                state = item.checkState(0)
+                tree.blockSignals(True)
+                for i in range(item.childCount()):
+                    item.child(i).setCheckState(0, state)
+                tree.blockSignals(False)
+
+        tree.itemChanged.connect(on_item_changed)
+
+        btn_row = QHBoxLayout()
+        btn_select_all = QPushButton("Seleccionar todo")
+        btn_deselect_all = QPushButton("Deseleccionar todo")
+        btn_remove = QPushButton("🗑 Quitar seleccionados")
+        btn_report = QPushButton("📄 Ver informe texto")
+        btn_close = QPushButton("Cerrar")
+        btn_row.addWidget(btn_select_all)
+        btn_row.addWidget(btn_deselect_all)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_report)
+        btn_row.addWidget(btn_remove)
+        btn_row.addWidget(btn_close)
+        lay.addLayout(btn_row)
+
+        def select_all():
+            tree.blockSignals(True)
+            for cat in cat_nodes:
+                cat.setCheckState(0, Qt.CheckState.Checked)
+                for i in range(cat.childCount()):
+                    cat.child(i).setCheckState(0, Qt.CheckState.Checked)
+            tree.blockSignals(False)
+
+        def deselect_all():
+            tree.blockSignals(True)
+            for cat in cat_nodes:
+                cat.setCheckState(0, Qt.CheckState.Unchecked)
+                for i in range(cat.childCount()):
+                    cat.child(i).setCheckState(0, Qt.CheckState.Unchecked)
+            tree.blockSignals(False)
+
+        def remove_selected():
+            to_remove = []
+            for cat in cat_nodes:
+                for i in range(cat.childCount()):
+                    child = cat.child(i)
+                    if child.checkState(0) == Qt.CheckState.Checked:
+                        data = child.data(0, Qt.ItemDataRole.UserRole)
+                        if data:
+                            to_remove.append(data)
+            if not to_remove:
+                QMessageBox.information(dlg, "Sin selección", "No hay elementos seleccionados.")
+                return
+            confirm = QMessageBox.question(
+                dlg,
+                "Confirmar eliminación de cola",
+                f"¿Quitar {len(to_remove)} elemento(s) de la cola pendiente?\n\n"
+                "Esta acción no ejecuta ni deshace las operaciones, solo las elimina de la cola.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+            self._remove_pending_ops_items(to_remove)
+            dlg.accept()
+            self._show_pending_ops_dialog()
+
+        def show_report():
+            text = self._build_pending_ops_report()
+            rdlg = QDialog(dlg)
+            rdlg.setWindowTitle("Informe de pendientes")
+            rdlg.resize(1100, 700)
+            rlay = QVBoxLayout(rdlg)
+            box = QPlainTextEdit(rdlg)
+            box.setReadOnly(True)
+            box.setPlainText(text)
+            rlay.addWidget(box)
+            rbtns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=rdlg)
+            rbtns.rejected.connect(rdlg.reject)
+            rlay.addWidget(rbtns)
+            rdlg.exec()
+
+        btn_select_all.clicked.connect(select_all)
+        btn_deselect_all.clicked.connect(deselect_all)
+        btn_remove.clicked.connect(remove_selected)
+        btn_report.clicked.connect(show_report)
+        btn_close.clicked.connect(dlg.reject)
         dlg.exec()
+
+    def _remove_pending_ops_items(self, items):
+        """Remove specific items from their pending queues without executing them.
+
+        items: list of (category_key, item_key) tuples.
+        category_key: 'rwd' | 'borrar' | 'top' | 'top_foto' | 'meta' | 'meta_dead'
+        """
+        by_cat: dict = {}
+        for cat, key in items:
+            by_cat.setdefault(cat, []).append(key)
+
+        if "rwd" in by_cat:
+            for ruta in by_cat["rwd"]:
+                try:
+                    self.db.eliminar_pending_rename(ruta)
+                except Exception:
+                    LOGGER.exception("_remove_pending_ops_items: eliminar_pending_rename failed for %s", ruta)
+
+        needs_save_file_ops = False
+        if "borrar" in by_cat:
+            for ruta in by_cat["borrar"]:
+                ruta_norm = str(ruta).replace('\\', '/')
+                self._pending_delete_paths.discard(ruta_norm)
+            needs_save_file_ops = True
+
+        if "top" in by_cat:
+            for ruta in by_cat["top"]:
+                ruta_norm = str(ruta).replace('\\', '/')
+                self._pending_fav_renames.pop(ruta_norm, None)
+            needs_save_file_ops = True
+
+        if needs_save_file_ops:
+            self._save_pending_file_ops()
+
+        if "top_foto" in by_cat:
+            to_remove_set = {str(r).replace('\\', '/') for r in by_cat["top_foto"]}
+            rows = self._obtener_pending_photo_fav_startup()
+            rows = [r for r in rows if r.get("old", "") not in to_remove_set]
+            self._guardar_pending_photo_fav_startup(rows)
+
+        if "meta" in by_cat:
+            for ruta in by_cat["meta"]:
+                self._drop_metadata_sync_path(ruta)
+
+        if "meta_dead" in by_cat:
+            to_remove_set = {str(r).replace('\\', '/') for r in by_cat["meta_dead"]}
+            rows = self._get_pending_metadata_deadletter()
+            rows = [r for r in rows if str(r.get("ruta", "")) not in to_remove_set]
+            self._save_pending_metadata_deadletter(rows)
+
+        self._refresh_pending_ops_badge()
 
     def _pending_ops_counts(self):
         """Return counts of deferred ops scheduled for next startup."""
