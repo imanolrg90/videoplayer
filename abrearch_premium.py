@@ -9682,6 +9682,57 @@ class VideoBrowserApp(QMainWindow):
             lbl.setVisible(True)
         else:
             lbl.setVisible(False)
+        self._sync_reco_panel_queue_mode()
+
+    def _is_reco_queue_mode_active(self) -> bool:
+        return bool(self._dashboard_block_queue_name and len(self._dashboard_block_queue) > 0)
+
+    def _sync_reco_panel_queue_mode(self):
+        """Switch right-column list between queue view and top recommendations."""
+        if not hasattr(self, "reco_list"):
+            return
+        if self._is_reco_queue_mode_active():
+            self._render_reco_queue_items()
+            return
+        if hasattr(self, "lbl_reco_title"):
+            self.lbl_reco_title.setText("Recomendados Top")
+        # Rebuild the default recommendation panel when queue mode ends.
+        if not getattr(self, "_dashboard_home_active", False):
+            try:
+                self._refresh_visual_recommendations([], {}, {})
+            except Exception:
+                pass
+
+    def _render_reco_queue_items(self):
+        if not hasattr(self, "reco_list"):
+            return
+        queue_items = [Path(v) for v in (self._dashboard_block_queue or [])]
+        queue_items = [p for p in queue_items if p.exists() and p.suffix.lower() in EXTENSIONES_VIDEO]
+        if hasattr(self, "lbl_reco_title"):
+            self.lbl_reco_title.setText(f"Cola activa · {len(queue_items)}")
+        if not queue_items:
+            self.reco_list.clear()
+            return
+
+        stats_map = self.db.obtener_stats_batch([str(v) for v in queue_items])
+        thumbs_map = self.db.obtener_miniaturas_batch([str(v) for v in queue_items])
+        self.reco_list.blockSignals(True)
+        self.reco_list.clear()
+        icon_size = self.reco_list.iconSize()
+        for idx, v in enumerate(queue_items, start=1):
+            st = stats_map.get(str(v).replace('\\', '/'), {})
+            repros = int(st.get('reproducciones', 0) or 0)
+            seen_secs = int(st.get('tiempo_visto_seg', 0) or 0)
+            seen_mins = max(0, seen_secs // 60)
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, str(v))
+            item.setData(Qt.ItemDataRole.UserRole + 1, "queue")
+            item.setIcon(self._make_thumb_icon_for_video(v, thumbs_map, icon_size, watched_seconds=seen_secs))
+            item.setText(f"{idx:02d}. {v.name[:30]}\n{seen_mins} min vistos · {repros} vistas")
+            item.setSizeHint(QSize(198, 148))
+            item.setToolTip(str(v))
+            self.reco_list.addItem(item)
+        self.reco_list.blockSignals(False)
 
     def _collect_dashboard_block_videos(self, widget: QListWidget):
         if widget is None:
@@ -10470,6 +10521,9 @@ class VideoBrowserApp(QMainWindow):
     def _refresh_visual_recommendations(self, items: list, stats_map: dict, thumbs_map: dict):
         if not hasattr(self, "reco_list"):
             return
+        if self._is_reco_queue_mode_active():
+            self._render_reco_queue_items()
+            return
         if self.incluir_fotos_gestion:
             self.reco_list.clear()
             self._reco_top_pool = []
@@ -10573,6 +10627,8 @@ class VideoBrowserApp(QMainWindow):
             self._reco_loading_chunk = False
 
     def _on_reco_scroll_changed(self, value: int):
+        if self._is_reco_queue_mode_active():
+            return
         bar = self.reco_list.horizontalScrollBar() if hasattr(self, "reco_list") else None
         if not bar:
             return
@@ -10585,12 +10641,27 @@ class VideoBrowserApp(QMainWindow):
         ruta = item.data(Qt.ItemDataRole.UserRole)
         if not ruta:
             return
-        self._clear_dashboard_block_queue()
+        payload_type = item.data(Qt.ItemDataRole.UserRole + 1)
         p = Path(ruta)
         if not p.exists():
             self._notify("El vídeo recomendado ya no existe", 1800)
             self._refresh_list()
             return
+        if payload_type == "queue":
+            p_norm = str(p).replace('\\', '/')
+            q = [Path(v) for v in self._dashboard_block_queue]
+            idx = next((i for i, v in enumerate(q) if str(v).replace('\\', '/') == p_norm), -1)
+            if idx >= 0:
+                self._dashboard_block_queue = q[idx + 1:] + q[:idx]
+            else:
+                self._dashboard_block_queue = [v for v in q if str(v).replace('\\', '/') != p_norm]
+            self._sync_pool_label()
+            self.forzar_guardado_tiempo_actual()
+            if not self._play_dashboard_video_fast(p):
+                self._notify("No se pudo reproducir el vídeo de la cola", 1800)
+            return
+
+        self._clear_dashboard_block_queue()
         self.forzar_guardado_tiempo_actual()
         self.video_elegido = p
         self._select_table_row_for_path(p)
