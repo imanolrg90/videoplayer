@@ -10257,8 +10257,6 @@ class VideoBrowserApp(QMainWindow):
 
     def _apply_dashboard_data(self, data: dict):
         """Aplica los datos computados a los widgets. Solo ejecutar en main thread."""
-        if not self._dashboard_home_active:
-            return
         if not hasattr(self, "dash_recommended_list"):
             return
         thumbs_map = data['thumbs_map']
