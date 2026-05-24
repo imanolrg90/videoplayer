@@ -3751,8 +3751,11 @@ class VideoBrowserApp(QMainWindow):
         self._dashboard_wheel_targets = set()
         self._dashboard_block_queue = []
         self._dashboard_block_queue_name = ""
+        self._dashboard_shuffle_queue = False
+        self._dashboard_skip_seen_session = False
         self._dashboard_prewarm_target = ""
         self._dashboard_prewarm_thread = None
+        self._session_seen_paths_norm = set()
         self._preview_10s_queue: list = []
         self._preview_10s_active: bool = False
         self._preview_10s_timer: "QTimer | None" = None
@@ -4660,6 +4663,20 @@ class VideoBrowserApp(QMainWindow):
         self.lbl_pool_active.setObjectName("poolActive")
         self.lbl_pool_active.setVisible(False)
         top_layout.addWidget(self.lbl_pool_active)
+
+        dash_queue_opts = QHBoxLayout()
+        dash_queue_opts.setContentsMargins(0, 0, 0, 0)
+        dash_queue_opts.setSpacing(10)
+        self.chk_dash_skip_seen = QCheckBox("Cola: omitir vistos (sesión)")
+        self.chk_dash_skip_seen.setToolTip("No repetir en la cola del dashboard vídeos ya reproducidos en esta sesión")
+        self.chk_dash_skip_seen.toggled.connect(self._on_dashboard_queue_options_changed)
+        dash_queue_opts.addWidget(self.chk_dash_skip_seen)
+        self.chk_dash_shuffle = QCheckBox("Cola aleatoria")
+        self.chk_dash_shuffle.setToolTip("Barajar el orden de la cola del bloque")
+        self.chk_dash_shuffle.toggled.connect(self._on_dashboard_queue_options_changed)
+        dash_queue_opts.addWidget(self.chk_dash_shuffle)
+        dash_queue_opts.addStretch(1)
+        top_layout.addLayout(dash_queue_opts)
 
         top_layout.addWidget(self.reco_panel)
 
@@ -9613,6 +9630,43 @@ class VideoBrowserApp(QMainWindow):
         self._dashboard_prewarm_target = ""
         self._sync_pool_label()
 
+    def _on_dashboard_queue_options_changed(self, _checked=False):
+        self._dashboard_skip_seen_session = bool(getattr(self, "chk_dash_skip_seen", None) and self.chk_dash_skip_seen.isChecked())
+        self._dashboard_shuffle_queue = bool(getattr(self, "chk_dash_shuffle", None) and self.chk_dash_shuffle.isChecked())
+        if self._dashboard_block_queue:
+            self._dashboard_block_queue = self._apply_dashboard_queue_preferences(self._dashboard_block_queue)
+            self._prewarm_next_dashboard_video()
+            self._sync_pool_label()
+
+    def _is_seen_in_session(self, ruta: Path) -> bool:
+        try:
+            key = str(Path(ruta)).replace('\\', '/')
+        except Exception:
+            return False
+        return key in self._session_seen_paths_norm
+
+    def _apply_dashboard_queue_preferences(self, videos: list):
+        """Apply queue options (dedupe, skip seen, shuffle) preserving valid paths only."""
+        out = []
+        seen = set()
+        for v in videos or []:
+            try:
+                p = Path(v)
+            except Exception:
+                continue
+            if not p.exists() or p.suffix.lower() not in EXTENSIONES_VIDEO:
+                continue
+            key = str(p).replace('\\', '/')
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(p)
+        if self._dashboard_skip_seen_session:
+            out = [p for p in out if not self._is_seen_in_session(p)]
+        if self._dashboard_shuffle_queue and len(out) > 1:
+            random.shuffle(out)
+        return out
+
     def _sync_pool_label(self):
         """Actualiza la etiqueta de cola activa en la columna derecha."""
         lbl = getattr(self, "lbl_pool_active", None)
@@ -9674,9 +9728,9 @@ class VideoBrowserApp(QMainWindow):
 
     def _play_dashboard_block(self, widget: QListWidget, block_title: str = "Bloque"):
         self._stop_10s_preview()
-        videos = self._collect_dashboard_block_videos(widget)
+        videos = self._apply_dashboard_queue_preferences(self._collect_dashboard_block_videos(widget))
         if not videos:
-            self._notify("Este bloque no tiene videos disponibles", 1800)
+            self._notify("Este bloque no tiene videos disponibles con el filtro actual", 1800)
             return
 
         self._dashboard_block_queue = list(videos[1:])
@@ -9747,6 +9801,8 @@ class VideoBrowserApp(QMainWindow):
     def _play_next_from_dashboard_block_queue(self):
         while self._dashboard_block_queue:
             cand = Path(self._dashboard_block_queue.pop(0))
+            if self._dashboard_skip_seen_session and self._is_seen_in_session(cand):
+                continue
             if not cand.exists() or cand.suffix.lower() not in EXTENSIONES_VIDEO:
                 continue
             if self._play_dashboard_video_fast(cand):
@@ -10398,7 +10454,7 @@ class VideoBrowserApp(QMainWindow):
                         v for v in block_videos
                         if str(v).replace('\\', '/') != p_norm
                     ]
-                self._dashboard_block_queue = list(queue_candidates)
+                self._dashboard_block_queue = self._apply_dashboard_queue_preferences(queue_candidates)
                 self._dashboard_block_queue_name = src_widget.objectName() or "Bloque"
                 self._prewarm_next_dashboard_video()
                 self._sync_pool_label()
@@ -10651,6 +10707,10 @@ class VideoBrowserApp(QMainWindow):
         if self._play_history_idx < len(self._play_history) - 1:
             self._play_history = self._play_history[: self._play_history_idx + 1]
         self._play_history.append(ruta)
+        try:
+            self._session_seen_paths_norm.add(str(ruta).replace('\\', '/'))
+        except Exception:
+            pass
         if len(self._play_history) > 2000:
             self._play_history = self._play_history[-2000:]
         self._play_history_idx = len(self._play_history) - 1
