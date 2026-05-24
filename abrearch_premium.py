@@ -3730,6 +3730,7 @@ class VideoBrowserApp(QMainWindow):
         self._reco_stats_map = {}
         self._reco_loading_chunk = False
         self._dashboard_home_active = True
+        self._dashboard_refresh_running = False
         self._dashboard_thumb_cache = {}
         self._dashboard_wheel_targets = set()
         self._dashboard_block_queue = []
@@ -10080,42 +10081,46 @@ class VideoBrowserApp(QMainWindow):
         return [v for _mtime, v in enriched[:limit]]
 
     def _refresh_home_dashboard(self):
+        """Lanza la computación del dashboard en background y aplica en main thread."""
         if not hasattr(self, "dash_recommended_list"):
             return
         if not self.ruta_raiz or self.incluir_fotos_gestion:
             for w in (
-                self.dash_recommended_list,
-                self.dash_last_seen_list,
-                self.dash_channels_mix_list,
-                self.dash_unreviewed_list,
-                self.dash_channels_least_list,
-                self.dash_discovery_list,
-                self.dash_short_list,
-                self.dash_recent_list,
-                self.dash_long_list,
-                self.dash_forgotten_list,
-                self.dash_memorable_list,
+                self.dash_recommended_list, self.dash_last_seen_list,
+                self.dash_channels_mix_list, self.dash_unreviewed_list,
+                self.dash_channels_least_list, self.dash_discovery_list,
+                self.dash_short_list, self.dash_recent_list, self.dash_long_list,
+                self.dash_forgotten_list, self.dash_memorable_list,
             ):
                 w.clear()
             return
+        # Si ya hay un refresh en curso, no lanzar otro.
+        if self._dashboard_refresh_running:
+            return
+        self._dashboard_refresh_running = True
 
-        pool = [v for v in self.videos_base if v.suffix.lower() in EXTENSIONES_VIDEO and v.exists()]
+        # Capturar la lista base ahora (en main thread) para evitar race conditions.
+        videos_snapshot = list(self.videos_base)
+
+        def _compute():
+            try:
+                data = self._compute_dashboard_data(videos_snapshot)
+            except Exception:
+                LOGGER.exception("Dashboard compute failed")
+                data = None
+            finally:
+                self._dashboard_refresh_running = False
+            if data is not None:
+                QTimer.singleShot(0, lambda: self._apply_dashboard_data(data))
+
+        threading.Thread(target=_compute, name="DashboardRefresh", daemon=True).start()
+
+    def _compute_dashboard_data(self, videos_snapshot: list):
+        """Computación pura sin tocar widgets Qt. Seguro para ejecutar en background."""
+        pool = [v for v in videos_snapshot
+                if v.suffix.lower() in EXTENSIONES_VIDEO and v.exists()]
         if not pool:
-            for w in (
-                self.dash_recommended_list,
-                self.dash_last_seen_list,
-                self.dash_channels_mix_list,
-                self.dash_unreviewed_list,
-                self.dash_channels_least_list,
-                self.dash_discovery_list,
-                self.dash_short_list,
-                self.dash_recent_list,
-                self.dash_long_list,
-                self.dash_forgotten_list,
-                self.dash_memorable_list,
-            ):
-                w.clear()
-            return
+            return None
 
         stats_map = self.db.obtener_stats_batch([str(v) for v in pool])
 
@@ -10135,9 +10140,7 @@ class VideoBrowserApp(QMainWindow):
             key=lambda c: (channel_score[c], c.name.lower()),
             reverse=True,
         )[:18]
-        self._dashboard_channel_video_map = {
-            k: list(vs) for k, vs in channel_video_map.items()
-        }
+        channel_video_map_plain = {k: list(vs) for k, vs in channel_video_map.items()}
 
         recommended_pool = sorted(
             pool,
@@ -10148,8 +10151,6 @@ class VideoBrowserApp(QMainWindow):
                 v.name.lower(),
             ),
         )
-        # Bloque 1: variación constante para evitar ver siempre los mismos.
-        # Tomamos una bolsa amplia de candidatos "buenos" y elegimos 18 al azar.
         reco_candidates = recommended_pool[: max(18, min(len(recommended_pool), 120))]
         if len(reco_candidates) <= 18:
             recommended = list(reco_candidates)
@@ -10159,8 +10160,7 @@ class VideoBrowserApp(QMainWindow):
 
         last_seen = sorted(
             [
-                v
-                for v in pool
+                v for v in pool
                 if stats_map.get(str(v).replace('\\', '/'), {}).get('ultima_reproduccion')
                 and int(stats_map.get(str(v).replace('\\', '/'), {}).get('tiempo_visto_seg', 0) or 0) >= 60
             ],
@@ -10177,8 +10177,6 @@ class VideoBrowserApp(QMainWindow):
 
         discovery = self._build_discovery_videos(channel_video_map, channel_score, stats_map, limit=18)
 
-        stats_map_dash = dict(stats_map)
-
         channel_representatives = []
         for ch in channels_top:
             ch_key = str(ch).replace('\\', '/')
@@ -10191,7 +10189,6 @@ class VideoBrowserApp(QMainWindow):
         long_videos = self._build_long_videos(pool, stats_map, limit=18)
         forgotten_videos = self._build_forgotten_videos(pool, stats_map, limit=18)
 
-        # Segundos memorables: obtener todos los guardados y filtrar los que existen en pool
         pool_set = {str(v).replace('\\', '/'): v for v in pool}
         memorable_rows = self.db.obtener_todos_segundos_memorables()
         memorable_videos = [pool_set[r['ruta']] for r in memorable_rows if r['ruta'] in pool_set]
@@ -10203,19 +10200,47 @@ class VideoBrowserApp(QMainWindow):
         )
         want_paths = [str(v) for v in selected]
         thumbs_map = self.db.obtener_miniaturas_batch(want_paths) if want_paths else {}
-        self._dashboard_thumb_cache = dict(thumbs_map)
 
-        self._populate_dashboard_strip(self.dash_recommended_list, recommended, thumbs_map, stats_map_dash, "recommended")
-        self._populate_dashboard_strip(self.dash_last_seen_list, last_seen, thumbs_map, stats_map_dash, "last_seen")
-        self._populate_dashboard_channels(self.dash_channels_mix_list, channels_top, stats_map_dash, self._dashboard_channel_video_map, thumbs_map)
-        self._populate_dashboard_strip(self.dash_unreviewed_list, unreviewed, thumbs_map, stats_map_dash, "unreviewed")
-        self._populate_dashboard_strip(self.dash_channels_least_list, channels_least, thumbs_map, stats_map_dash, "channels_least")
-        self._populate_dashboard_strip(self.dash_discovery_list, discovery, thumbs_map, stats_map_dash, "discovery")
-        self._populate_dashboard_strip(self.dash_short_list, short_videos, thumbs_map, stats_map_dash, "short")
-        self._populate_dashboard_strip(self.dash_recent_list, recent_added, thumbs_map, stats_map_dash, "recent_added")
-        self._populate_dashboard_strip(self.dash_long_list, long_videos, thumbs_map, stats_map_dash, "long")
-        self._populate_dashboard_strip(self.dash_forgotten_list, forgotten_videos, thumbs_map, stats_map_dash, "forgotten")
-        self._populate_dashboard_strip(self.dash_memorable_list, memorable_videos, thumbs_map, stats_map_dash, "memorable")
+        return {
+            'recommended': recommended,
+            'last_seen': last_seen,
+            'channels_top': channels_top,
+            'channel_video_map': channel_video_map_plain,
+            'unreviewed': unreviewed,
+            'channels_mix': channels_mix,
+            'channels_least': channels_least,
+            'discovery': discovery,
+            'short_videos': short_videos,
+            'recent_added': recent_added,
+            'long_videos': long_videos,
+            'forgotten_videos': forgotten_videos,
+            'memorable_videos': memorable_videos,
+            'thumbs_map': thumbs_map,
+            'stats_map': dict(stats_map),
+        }
+
+    def _apply_dashboard_data(self, data: dict):
+        """Aplica los datos computados a los widgets. Solo ejecutar en main thread."""
+        if not self._dashboard_home_active:
+            return
+        if not hasattr(self, "dash_recommended_list"):
+            return
+        thumbs_map = data['thumbs_map']
+        stats_map = data['stats_map']
+        self._dashboard_thumb_cache = dict(thumbs_map)
+        self._dashboard_channel_video_map = data['channel_video_map']
+
+        self._populate_dashboard_strip(self.dash_recommended_list, data['recommended'], thumbs_map, stats_map, "recommended")
+        self._populate_dashboard_strip(self.dash_last_seen_list, data['last_seen'], thumbs_map, stats_map, "last_seen")
+        self._populate_dashboard_channels(self.dash_channels_mix_list, data['channels_top'], stats_map, data['channel_video_map'], thumbs_map)
+        self._populate_dashboard_strip(self.dash_unreviewed_list, data['unreviewed'], thumbs_map, stats_map, "unreviewed")
+        self._populate_dashboard_strip(self.dash_channels_least_list, data['channels_least'], thumbs_map, stats_map, "channels_least")
+        self._populate_dashboard_strip(self.dash_discovery_list, data['discovery'], thumbs_map, stats_map, "discovery")
+        self._populate_dashboard_strip(self.dash_short_list, data['short_videos'], thumbs_map, stats_map, "short")
+        self._populate_dashboard_strip(self.dash_recent_list, data['recent_added'], thumbs_map, stats_map, "recent_added")
+        self._populate_dashboard_strip(self.dash_long_list, data['long_videos'], thumbs_map, stats_map, "long")
+        self._populate_dashboard_strip(self.dash_forgotten_list, data['forgotten_videos'], thumbs_map, stats_map, "forgotten")
+        self._populate_dashboard_strip(self.dash_memorable_list, data['memorable_videos'], thumbs_map, stats_map, "memorable")
 
     def _on_dashboard_item_clicked(self, item: QListWidgetItem):
         if not item:
