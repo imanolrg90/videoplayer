@@ -3562,6 +3562,7 @@ class _ScanWorker(QThread):
 
         videos: list = []
         sizes: dict = {}
+        mtimes: dict = {}  # ruta_norm → float mtime
         all_files: list = []
         children: dict = {}          # folder_norm → [subfolder_norm, ...]
 
@@ -3587,7 +3588,9 @@ class _ScanWorker(QThread):
                             if p.suffix.lower() in managed_exts:
                                 r = str(p).replace('\\', '/')
                                 try:
-                                    sizes[r] = int(entry.stat().st_size)
+                                    st = entry.stat()
+                                    sizes[r] = int(st.st_size)
+                                    mtimes[r] = float(st.st_mtime)
                                 except OSError:
                                     pass
                                 videos.append(p)
@@ -3675,6 +3678,7 @@ class _ScanWorker(QThread):
         self.scan_done.emit({
             'videos': videos,
             'sizes': sizes,
+            'mtimes': mtimes,
             'all_files': all_files,
             'folder_agg': dict(cache),
             'children': children,
@@ -3771,6 +3775,7 @@ class VideoBrowserApp(QMainWindow):
         self._folder_suggest_count_cache = {}
         # Caches para acelerar el escaneo en HDD: evitan miles de stat()/rglob() repetidos
         self._video_size_cache = {}        # {ruta_str: int(bytes)}
+        self._video_mtime_cache = {}       # {ruta_str: float mtime}
         self._all_files_cache = []         # lista cruda de Path por _fast_walk
         self._all_files_cache_root = None
         self._all_files_cache_ts = 0.0
@@ -6302,6 +6307,7 @@ class VideoBrowserApp(QMainWindow):
 
         videos = result.get('videos', [])
         sizes = result.get('sizes', {})
+        mtimes = result.get('mtimes', {})
         all_files = result.get('all_files', [])
         folder_agg = result.get('folder_agg', {})
         children = result.get('children', {})
@@ -6309,6 +6315,7 @@ class VideoBrowserApp(QMainWindow):
         # Update main-thread caches
         self.videos_base = videos
         self._video_size_cache = sizes
+        self._video_mtime_cache = mtimes
         self._all_files_cache = all_files
         self._all_files_cache_root = str(self.ruta_raiz)
         self._all_files_cache_ts = time.time()
@@ -10107,12 +10114,17 @@ class VideoBrowserApp(QMainWindow):
 
     def _build_recently_added_videos(self, pool: list, limit: int = 18) -> list:
         """Return newest videos by file modification time."""
+        mtime_cache = getattr(self, '_video_mtime_cache', {})
         enriched = []
         for v in pool:
-            try:
-                enriched.append((float(v.stat().st_mtime), v))
-            except OSError:
-                continue
+            ruta_norm = str(v).replace('\\', '/')
+            mtime = mtime_cache.get(ruta_norm)
+            if mtime is None:
+                try:
+                    mtime = float(v.stat().st_mtime)
+                except OSError:
+                    continue
+            enriched.append((mtime, v))
         enriched.sort(key=lambda row: row[0], reverse=True)
         return [v for _mtime, v in enriched[:limit]]
 
@@ -10178,7 +10190,7 @@ class VideoBrowserApp(QMainWindow):
     def _compute_dashboard_data(self, videos_snapshot: list):
         """Computación pura sin tocar widgets Qt. Seguro para ejecutar en background."""
         pool = [v for v in videos_snapshot
-                if v.suffix.lower() in EXTENSIONES_VIDEO and v.exists()]
+                if v.suffix.lower() in EXTENSIONES_VIDEO]
         if not pool:
             return None
 
