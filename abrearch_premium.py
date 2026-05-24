@@ -10358,30 +10358,8 @@ class VideoBrowserApp(QMainWindow):
         self._stop_10s_preview()
         self._clear_dashboard_block_queue()
         payload_type = item.data(Qt.ItemDataRole.UserRole + 1)
-        # Build a continuation queue from the same block widget, starting after the
-        # clicked item. This way pressing Siguiente after a card click still follows
-        # the block's playlist (e.g. "Videos cortos").
         src_widget = self.sender()
-        if isinstance(src_widget, QListWidget) and payload_type != "channel":
-            clicked_idx = src_widget.row(item) if src_widget else -1
-            if clicked_idx >= 0:
-                queue_candidates = []
-                for i in range(clicked_idx + 1, src_widget.count()):
-                    it = src_widget.item(i)
-                    if it is None:
-                        continue
-                    r = it.data(Qt.ItemDataRole.UserRole)
-                    if not r:
-                        continue
-                    if it.data(Qt.ItemDataRole.UserRole + 1) == "channel":
-                        continue
-                    cand_path = Path(r)
-                    if cand_path.exists() and cand_path.suffix.lower() in EXTENSIONES_VIDEO:
-                        queue_candidates.append(cand_path)
-                if queue_candidates:
-                    self._dashboard_block_queue = queue_candidates
-                    self._dashboard_block_queue_name = src_widget.objectName() or "Bloque"
-                    self._prewarm_next_dashboard_video()
+
         if payload_type == "channel":
             ch = Path(ruta)
             ch_key = str(ch).replace('\\', '/')
@@ -10401,17 +10379,37 @@ class VideoBrowserApp(QMainWindow):
             p = random.choice(candidates)
         else:
             p = Path(ruta)
+
+        # Para cualquier bloque (incluyendo tarjetas de canal), construir cola
+        # de continuación del mismo bloque al hacer click en una tarjeta.
+        if isinstance(src_widget, QListWidget):
+            block_videos = self._collect_dashboard_block_videos(src_widget)
+            if block_videos:
+                p_norm = str(p).replace('\\', '/')
+                pivot_idx = next(
+                    (i for i, v in enumerate(block_videos)
+                     if str(v).replace('\\', '/') == p_norm),
+                    -1,
+                )
+                if pivot_idx >= 0:
+                    queue_candidates = block_videos[pivot_idx + 1:] + block_videos[:pivot_idx]
+                else:
+                    queue_candidates = [
+                        v for v in block_videos
+                        if str(v).replace('\\', '/') != p_norm
+                    ]
+                self._dashboard_block_queue = list(queue_candidates)
+                self._dashboard_block_queue_name = src_widget.objectName() or "Bloque"
+                self._prewarm_next_dashboard_video()
+                self._sync_pool_label()
+
         if not p.exists():
             self._notify("El vídeo del dashboard ya no existe", 1800)
             self._refresh_home_dashboard()
             return
         self.forzar_guardado_tiempo_actual()
-        self.carpeta_actual = p.parent
-        self._show_folder_lists()
-        self._refresh_list()
-        self.video_elegido = p
-        self._select_table_row_for_path(p)
-        self._reproducir_elegido()
+        if not self._play_dashboard_video_fast(p):
+            self._notify("No se pudo reproducir el vídeo seleccionado", 1800)
 
     def _refresh_visual_recommendations(self, items: list, stats_map: dict, thumbs_map: dict):
         if not hasattr(self, "reco_list"):
