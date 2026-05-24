@@ -3690,6 +3690,10 @@ class _ScanWorker(QThread):
 class VideoBrowserApp(QMainWindow):
 
     _hover_frame_signal = pyqtSignal(int, bytes)  # row, raw RGB bytes (w,h packed in first 8 bytes)
+    # Señales para marshaling thread→main thread (QTimer.singleShot desde un
+    # hilo sin event loop NO funciona; estas señales sí cruzan el hilo OK).
+    _dashboard_fast_ready = pyqtSignal(object)
+    _dashboard_slow_ready = pyqtSignal(object)
 
     def __init__(self):
         super().__init__()
@@ -3736,6 +3740,14 @@ class VideoBrowserApp(QMainWindow):
         self._dashboard_home_active = True
         self._dashboard_refresh_running = False
         self._dashboard_thumb_cache = {}
+        # Conectar señales de marshaling del dashboard (compute en hilo de fondo
+        # → aplicar widgets en hilo principal). QueuedConnection por defecto al
+        # cruzar hilos: el slot se ejecuta en el hilo que posee a `self`.
+        try:
+            self._dashboard_fast_ready.connect(self._apply_dashboard_data)
+            self._dashboard_slow_ready.connect(self._apply_dashboard_slow_data)
+        except Exception:
+            pass
         self._dashboard_wheel_targets = set()
         self._dashboard_block_queue = []
         self._dashboard_block_queue_name = ""
@@ -10149,6 +10161,7 @@ class VideoBrowserApp(QMainWindow):
 
         # Capturar la lista base ahora (en main thread) para evitar race conditions.
         videos_snapshot = list(self.videos_base)
+        LOGGER.info("Dashboard refresh: %d videos en snapshot", len(videos_snapshot))
 
         def _compute():
             try:
@@ -10160,10 +10173,18 @@ class VideoBrowserApp(QMainWindow):
                 self._dashboard_refresh_running = False
 
             if data is None:
+                LOGGER.info("Dashboard refresh: compute devolvió None (pool vacío o error)")
                 return
 
-            # Fase 1: aplicar datos rápidos (sin ffprobe) al instante.
-            QTimer.singleShot(0, lambda: self._apply_dashboard_data(data))
+            LOGGER.info(
+                "Dashboard refresh: fase 1 lista (recommended=%d, last_seen=%d, channels=%d, thumbs=%d)",
+                len(data.get('recommended', [])),
+                len(data.get('last_seen', [])),
+                len(data.get('channels_top', [])),
+                len(data.get('thumbs_map', {})),
+            )
+            # Fase 1: emitir señal para aplicar en hilo principal (cross-thread safe).
+            self._dashboard_fast_ready.emit(data)
 
             # Fase 2: sondear duraciones con ffprobe para "Videos cortos" y
             # "Videos largos". Puede tardar segundos; solo actualiza esos dos bloques.
@@ -10181,7 +10202,11 @@ class VideoBrowserApp(QMainWindow):
                     'thumbs_map': all_thumbs,
                     'stats_map': stats_map,
                 }
-                QTimer.singleShot(0, lambda: self._apply_dashboard_slow_data(slow_data))
+                LOGGER.info(
+                    "Dashboard refresh: fase 2 lista (cortos=%d, largos=%d)",
+                    len(short_videos), len(long_videos),
+                )
+                self._dashboard_slow_ready.emit(slow_data)
             except Exception:
                 LOGGER.exception("Dashboard slow phase (ffprobe) failed")
 
