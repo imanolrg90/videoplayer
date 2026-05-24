@@ -10146,8 +10146,32 @@ class VideoBrowserApp(QMainWindow):
                 data = None
             finally:
                 self._dashboard_refresh_running = False
-            if data is not None:
-                QTimer.singleShot(0, lambda: self._apply_dashboard_data(data))
+
+            if data is None:
+                return
+
+            # Fase 1: aplicar datos rápidos (sin ffprobe) al instante.
+            QTimer.singleShot(0, lambda: self._apply_dashboard_data(data))
+
+            # Fase 2: sondear duraciones con ffprobe para "Videos cortos" y
+            # "Videos largos". Puede tardar segundos; solo actualiza esos dos bloques.
+            try:
+                pool = data.get('_pool', [])
+                stats_map = data['stats_map']
+                short_videos = self._build_short_videos(pool, stats_map, limit=18)
+                long_videos = self._build_long_videos(pool, stats_map, limit=18)
+                new_paths = [str(v) for v in short_videos + long_videos]
+                extra_thumbs = self.db.obtener_miniaturas_batch(new_paths) if new_paths else {}
+                all_thumbs = {**data['thumbs_map'], **extra_thumbs}
+                slow_data = {
+                    'short_videos': short_videos,
+                    'long_videos': long_videos,
+                    'thumbs_map': all_thumbs,
+                    'stats_map': stats_map,
+                }
+                QTimer.singleShot(0, lambda: self._apply_dashboard_slow_data(slow_data))
+            except Exception:
+                LOGGER.exception("Dashboard slow phase (ffprobe) failed")
 
         threading.Thread(target=_compute, name="DashboardRefresh", daemon=True).start()
 
@@ -10220,9 +10244,9 @@ class VideoBrowserApp(QMainWindow):
             if vids:
                 channel_representatives.append(vids[0])
 
-        short_videos = self._build_short_videos(pool, stats_map, limit=18)
+        short_videos = []  # filled later by slow phase (ffprobe)
         recent_added = self._build_recently_added_videos(pool, limit=18)
-        long_videos = self._build_long_videos(pool, stats_map, limit=18)
+        long_videos = []   # filled later by slow phase (ffprobe)
         forgotten_videos = self._build_forgotten_videos(pool, stats_map, limit=18)
 
         pool_set = {str(v).replace('\\', '/'): v for v in pool}
@@ -10238,6 +10262,7 @@ class VideoBrowserApp(QMainWindow):
         thumbs_map = self.db.obtener_miniaturas_batch(want_paths) if want_paths else {}
 
         return {
+            '_pool': pool,
             'recommended': recommended,
             'last_seen': last_seen,
             'channels_top': channels_top,
@@ -10275,6 +10300,17 @@ class VideoBrowserApp(QMainWindow):
         self._populate_dashboard_strip(self.dash_long_list, data['long_videos'], thumbs_map, stats_map, "long")
         self._populate_dashboard_strip(self.dash_forgotten_list, data['forgotten_videos'], thumbs_map, stats_map, "forgotten")
         self._populate_dashboard_strip(self.dash_memorable_list, data['memorable_videos'], thumbs_map, stats_map, "memorable")
+
+    def _apply_dashboard_slow_data(self, data: dict):
+        """Aplica solo los bloques que requieren ffprobe (cortos y largos). Main thread."""
+        if not hasattr(self, "dash_short_list"):
+            return
+        thumbs_map = data['thumbs_map']
+        stats_map = data['stats_map']
+        self._populate_dashboard_strip(self.dash_short_list, data['short_videos'], thumbs_map, stats_map, "short")
+        self._populate_dashboard_strip(self.dash_long_list, data['long_videos'], thumbs_map, stats_map, "long")
+        if hasattr(self, '_dashboard_thumb_cache'):
+            self._dashboard_thumb_cache.update(thumbs_map)
 
     def _on_dashboard_item_clicked(self, item: QListWidgetItem):
         if not item:
