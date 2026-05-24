@@ -11463,6 +11463,7 @@ class VideoBrowserApp(QMainWindow):
                 return []
             return [str(p).replace('\\', '/') for p in data if p]
         except Exception:
+            LOGGER.exception("Error leyendo pending_metadata_sync_paths")
             return []
 
     def _save_pending_metadata_sync_paths(self, paths):

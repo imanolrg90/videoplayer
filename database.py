@@ -115,7 +115,7 @@ class VideoDatabase:
                         db_path.unlink(missing_ok=True)
                         recovered_path.rename(db_path)
                         print(f"✅ BD recuperada con sqlite3 .recover ({errors} sentencias con error).")
-                        self.conn = sqlite3.connect(str(db_path))
+                        self.conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
                         self.conn.row_factory = sqlite3.Row
                         self._db_ok = True
                         return
@@ -136,7 +136,7 @@ class VideoDatabase:
             print(f"⚠️ No se pudo guardar copia de BD corrupta: {e}")
 
         # Create a fresh DB and re-insert salvaged rows
-        self.conn = sqlite3.connect(str(db_path))
+        self.conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self._db_ok = True
         # inicializar_db will create the tables; insert salvaged data after
@@ -146,7 +146,7 @@ class VideoDatabase:
     def inicializar_db(self):
         """Crea las tablas si no existen y migra datos de JSON si es necesario."""
         try:
-            self.conn = sqlite3.connect(self.DB_FILE)
+            self.conn = sqlite3.connect(self.DB_FILE, check_same_thread=False, timeout=30)
             self.conn.row_factory = sqlite3.Row
             # Quick integrity check before proceeding
             ok = self.conn.execute("PRAGMA integrity_check").fetchone()[0]
