@@ -5425,9 +5425,7 @@ class VideoBrowserApp(QMainWindow):
         current = int(self.media_player.position())
         if abs(current - target) > 1500 and self._pending_seek_ms_tries > 0:
             self._pending_seek_ms_tries -= 1
-            self.media_player.play()
-            self.media_player.pause()
-            self._schedule_pending_seek_ms(120)
+            self._schedule_pending_seek_ms(150)
             return
         self._pending_seek_ms = None
 
@@ -5972,12 +5970,15 @@ class VideoBrowserApp(QMainWindow):
             QTimer.singleShot(0, self._restore_video_widget_after_fullscreen)
 
     def _on_media_status_changed(self, status):
-        if self._pending_random_seek_ratio is not None and status in (
+        if status in (
             QMediaPlayer.MediaStatus.LoadedMedia,
             QMediaPlayer.MediaStatus.BufferedMedia,
             QMediaPlayer.MediaStatus.BufferingMedia,
         ):
-            self._schedule_pending_random_seek(10)
+            if self._pending_random_seek_ratio is not None:
+                self._schedule_pending_random_seek(10)
+            if self._pending_seek_ms is not None:
+                self._schedule_pending_seek_ms(10)
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             if self.player_thread and self.player_thread.isRunning():
                 self.player_thread.detener_reproductor()
@@ -12063,20 +12064,21 @@ class VideoBrowserApp(QMainWindow):
         if existente is not None:
             # Ya tiene memorable → borrar (toggle)
             self.db.eliminar_segundo_memorable(ruta_str)
-            self._sync_memorable_button()
+            self._sync_memorable_button(has_memorable=False)
             self._notify("Segundo memorable eliminado", 1800)
         else:
             ms = int(self.media_player.position())
             self.db.guardar_segundo_memorable(ruta_str, ms)
-            self._sync_memorable_button()
+            self._sync_memorable_button(has_memorable=True)
             self._notify(f"Segundo memorable guardado: {self._fmt_ms(ms)}", 2400)
 
-    def _sync_memorable_button(self, btn=None):
+    def _sync_memorable_button(self, btn=None, has_memorable=None):
         """Actualiza el texto del botón memorable según el estado actual del vídeo."""
-        has_memorable = False
-        if self.video_elegido and self.video_elegido.exists():
-            ruta_str = str(self.video_elegido).replace("\\", "/")
-            has_memorable = self.db.obtener_segundo_memorable(ruta_str) is not None
+        if has_memorable is None:
+            has_memorable = False
+            if self.video_elegido and self.video_elegido.exists():
+                ruta_str = str(self.video_elegido).replace("\\", "/")
+                has_memorable = self.db.obtener_segundo_memorable(ruta_str) is not None
         if btn is None:
             btn = getattr(self, "btn_memorable", None)
         if btn is not None:
