@@ -60,3 +60,32 @@ def ensure_thumbnail(video_path: Path) -> Path | None:
     if out_path.exists() and out_path.stat().st_size > 0:
         return out_path
     return None
+
+
+def probe_duration(video_path: Path) -> float | None:
+    """Return the duration in seconds of a video file using ffprobe, or None on failure."""
+    ffmpeg = _resolve_ffmpeg()
+    if not ffmpeg:
+        return None
+
+    ffprobe = ffmpeg.replace("ffmpeg", "ffprobe")
+    import shutil as _shutil
+    if not Path(ffprobe).exists():
+        ffprobe = _shutil.which("ffprobe") or _shutil.which("ffprobe.exe")
+    if not ffprobe:
+        return None
+
+    cmd = [
+        ffprobe,
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(video_path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=15, text=True)
+        if result.returncode == 0:
+            return float(result.stdout.strip())
+    except Exception:
+        pass
+    return None

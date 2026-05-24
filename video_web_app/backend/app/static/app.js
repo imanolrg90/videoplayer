@@ -11,6 +11,7 @@ const filterSeen = document.getElementById("filterSeen");
 const filterMostViews = document.getElementById("filterMostViews");
 const filterMostTime = document.getElementById("filterMostTime");
 const filterHeavy = document.getElementById("filterHeavy");
+const filterShort = document.getElementById("filterShort");
 
 const folderTree = document.getElementById("folderTree");
 const videoTable = document.getElementById("videoTable");
@@ -127,6 +128,9 @@ function applyFilter(videos) {
   }
   if (currentFilter === "heavy") {
     output.sort((a, b) => (b.size_bytes || 0) - (a.size_bytes || 0));
+  }
+  if (currentFilter === "short") {
+    output = output.filter((v) => v.duration_seconds != null && v.duration_seconds < 60);
   }
   return output;
 }
@@ -404,6 +408,7 @@ function setFilter(filter) {
   filterMostViews.classList.toggle("active", filter === "most_views");
   filterMostTime.classList.toggle("active", filter === "most_time");
   filterHeavy.classList.toggle("active", filter === "heavy");
+  filterShort.classList.toggle("active", filter === "short");
   renderVideos();
 }
 
@@ -439,6 +444,7 @@ filterSeen.addEventListener("click", () => setFilter("seen"));
 filterMostViews.addEventListener("click", () => setFilter("most_views"));
 filterMostTime.addEventListener("click", () => setFilter("most_time"));
 filterHeavy.addEventListener("click", () => setFilter("heavy"));
+filterShort.addEventListener("click", () => setFilter("short"));
 
 playBtn.addEventListener("click", () => {
   playSelected();

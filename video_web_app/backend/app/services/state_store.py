@@ -28,6 +28,50 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS video_duration (
+                relative_path TEXT PRIMARY KEY,
+                duration_seconds REAL NOT NULL,
+                file_mtime INTEGER NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def get_durations(relative_paths: Iterable[str], mtime_map: dict[str, int]) -> dict[str, float | None]:
+    """Return cached durations for the given paths. Entries with stale mtime are excluded."""
+    paths = [p for p in relative_paths if p]
+    if not paths:
+        return {}
+    placeholders = ",".join("?" for _ in paths)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT relative_path, duration_seconds, file_mtime FROM video_duration WHERE relative_path IN ({placeholders})",
+            paths,
+        ).fetchall()
+    result: dict[str, float | None] = {}
+    for row in rows:
+        rp = row["relative_path"]
+        if mtime_map.get(rp) == row["file_mtime"]:
+            result[rp] = row["duration_seconds"]
+    return result
+
+
+def cache_duration(relative_path: str, duration_seconds: float, file_mtime: int) -> None:
+    """Store or update a cached duration for a video."""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO video_duration (relative_path, duration_seconds, file_mtime)
+            VALUES (?, ?, ?)
+            ON CONFLICT(relative_path)
+            DO UPDATE SET duration_seconds = excluded.duration_seconds,
+                          file_mtime = excluded.file_mtime
+            """,
+            (relative_path, duration_seconds, file_mtime),
+        )
         conn.commit()
 
 

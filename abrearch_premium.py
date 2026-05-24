@@ -4060,6 +4060,15 @@ class VideoBrowserApp(QMainWindow):
             QPushButton#channelAction:hover { background: #e4e4e4; }
             QPushButton#channelAction:pressed { background: #d8d8d8; }
 
+            QLabel#poolActive {
+                font-size: 9pt;
+                font-weight: 600;
+                color: #ffffff;
+                background: #1a6b3a;
+                border-radius: 6px;
+                padding: 4px 10px;
+            }
+
             /* ── Botones ── */
             QPushButton {
                 background: #f2f2f2;
@@ -4628,6 +4637,12 @@ class VideoBrowserApp(QMainWindow):
         self.reco_list.itemClicked.connect(self._on_reco_item_clicked)
         self.reco_list.horizontalScrollBar().valueChanged.connect(self._on_reco_scroll_changed)
         reco_layout.addWidget(self.reco_list)
+
+        # Etiqueta de cola activa (visible cuando hay block queue en marcha)
+        self.lbl_pool_active = QLabel("")
+        self.lbl_pool_active.setObjectName("poolActive")
+        self.lbl_pool_active.setVisible(False)
+        top_layout.addWidget(self.lbl_pool_active)
 
         top_layout.addWidget(self.reco_panel)
 
@@ -5387,6 +5402,9 @@ class VideoBrowserApp(QMainWindow):
             if not self._fs_seek_dragging:
                 fsw.seek_slider.setValue(pos)
             fsw.lbl_time.setText(f"{self._fmt_ms(pos)} / {self._fmt_ms(self.media_player.duration())}")
+        # Fallback: si hay seek pendiente y la posición ya avanzó, programar seek
+        if self._pending_seek_ms is not None and pos > 0:
+            self._schedule_pending_seek_ms(40)
 
     def _on_player_duration_changed(self, dur):
         self.player_slider.setRange(0, max(0, dur))
@@ -9574,6 +9592,23 @@ class VideoBrowserApp(QMainWindow):
         self._dashboard_block_queue = []
         self._dashboard_block_queue_name = ""
         self._dashboard_prewarm_target = ""
+        self._sync_pool_label()
+
+    def _sync_pool_label(self):
+        """Actualiza la etiqueta de cola activa en la columna derecha."""
+        lbl = getattr(self, "lbl_pool_active", None)
+        if lbl is None:
+            return
+        queue_name = self._dashboard_block_queue_name or ""
+        remaining = len(self._dashboard_block_queue)
+        if queue_name and remaining > 0:
+            lbl.setText(f"▶ Cola: {queue_name}  —  {remaining} restantes")
+            lbl.setVisible(True)
+        elif queue_name:
+            lbl.setText(f"▶ {queue_name}  —  último video")
+            lbl.setVisible(True)
+        else:
+            lbl.setVisible(False)
 
     def _collect_dashboard_block_videos(self, widget: QListWidget):
         if widget is None:
@@ -9628,6 +9663,7 @@ class VideoBrowserApp(QMainWindow):
         self._dashboard_block_queue = list(videos[1:])
         self._dashboard_block_queue_name = str(block_title or "Bloque")
         self._prewarm_next_dashboard_video()
+        self._sync_pool_label()
 
         first = Path(videos[0])
         self.forzar_guardado_tiempo_actual()
@@ -10735,17 +10771,21 @@ class VideoBrowserApp(QMainWindow):
         print(f"🎬 Abriendo video: {self.video_elegido.name} (repro={stats['reproducciones']}, acum={m}m{s}s, {peso:.1f}MB)")
         self._active_ruta_reproduccion = ruta_str
         self.player_thread = _EmbeddedPlaybackState(ruta_str)
-        self.media_player.setSource(QUrl.fromLocalFile(ruta_str))
-        # Si no hay seek aleatorio pendiente, aplicar segundo memorable si existe
-        if self._pending_random_seek_ratio is None:
+        # Preparar seek ANTES de setSource: las señales Qt (mediaStatusChanged,
+        # durationChanged) se emiten durante o justo después de setSource, por lo que
+        # _pending_seek_ms debe estar listo antes de llamar a setSource.
+        self._pending_seek_ms_scheduled = False  # siempre resetear para nuevo video
+        if self._pending_seek_ms is None and self._pending_random_seek_ratio is None:
+            # Solo buscar segundo memorable si no hay seek externo ni seek aleatorio
             ruta_norm = ruta_str.replace("\\", "/")
             mem_ms = self.db.obtener_segundo_memorable(ruta_norm)
             if mem_ms is not None and mem_ms > 0:
                 self._pending_seek_ms = mem_ms
                 self._pending_seek_ms_tries = 8
-                self._pending_seek_ms_scheduled = False
+        self.media_player.setSource(QUrl.fromLocalFile(ruta_str))
         self.media_player.play()
         self._restart_player_autonext_timer()
+        self._sync_pool_label()
         self._notify(f"Reproduciendo: {self.video_elegido.name}")
         # Hashear en background si aún no tiene hash
         threading.Thread(

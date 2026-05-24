@@ -18,8 +18,8 @@ from app.services.media import (
     resolve_folder_path,
     resolve_video_path,
 )
-from app.services.state_store import get_states, init_db, upsert_state
-from app.services.thumbnails import ensure_thumbnail
+from app.services.state_store import get_states, init_db, upsert_state, get_durations, cache_duration
+from app.services.thumbnails import ensure_thumbnail, probe_duration
 
 app = FastAPI(title="Video Web App", version="0.1.0")
 
@@ -65,6 +65,12 @@ def list_videos(
     states = get_states(media_root, rel_paths)
     legacy_stats = get_legacy_stats_for_paths(media_root, rel_paths)
 
+    mtime_map = {
+        str(vp.relative_to(media_root)).replace("\\", "/"): int(vp.stat().st_mtime_ns // 1_000_000)
+        for vp in found
+    }
+    cached_durations = get_durations(rel_paths, mtime_map)
+
     videos = []
     for video_path in found:
         rel_path = str(video_path.relative_to(media_root)).replace("\\", "/")
@@ -72,6 +78,13 @@ def list_videos(
         state = states.get(rel_path, {})
         legacy = legacy_stats.get(rel_path, {})
         inferred_favorite = video_path.name.lower().startswith("top ")
+
+        duration_sec = cached_durations.get(rel_path)
+        if duration_sec is None:
+            duration_sec = probe_duration(video_path)
+            if duration_sec is not None:
+                cache_duration(rel_path, duration_sec, mtime_map[rel_path])
+
         videos.append(
             {
                 "name": video_path.name,
@@ -86,6 +99,7 @@ def list_videos(
                 "has_hash": bool(legacy.get("has_hash", False)),
                 "folder": str(video_path.parent.relative_to(media_root)).replace("\\", "/"),
                 "thumbnail_url": f"/api/thumb/video?path={rel_path}",
+                "duration_seconds": duration_sec,
             }
         )
 
