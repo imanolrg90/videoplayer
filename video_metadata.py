@@ -79,7 +79,7 @@ class VideoMetadata:
         except subprocess.TimeoutExpired:
             _safe_unlink(temp_output)
             print(f"⚠️ Timeout guardando metadatos en {ruta_video.name}")
-            return False
+            return None  # None signals timeout so caller can skip retries
         except Exception as e:
             _safe_unlink(temp_output)
             print(f"⚠️ Error en guardar_metadatos: {e}")

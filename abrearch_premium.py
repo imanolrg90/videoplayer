@@ -11648,12 +11648,23 @@ class VideoBrowserApp(QMainWindow):
                 if 'es_favorito' not in stats:
                     stats['es_favorito'] = bool(stats.get('favorito', False))
                 ok = VideoMetadata.guardar_metadatos(ruta_str, stats)
-                if ok:
+                if ok is True:
                     done += 1
                     if ruta_str in remaining:
                         remaining.remove(ruta_str)
                     failures_map.pop(ruta_str, None)
                     LOGGER.info("Startup deferred metadata applied: %s", ruta_str)
+                elif ok is None:
+                    # ffmpeg timeout — remove immediately, no retries
+                    if ruta_str in remaining:
+                        remaining.remove(ruta_str)
+                    failures_map.pop(ruta_str, None)
+                    quarantined += 1
+                    self._mark_metadata_deadletter(ruta_str, 1, "ffmpeg_timeout")
+                    LOGGER.error(
+                        "Startup deferred metadata timeout, removed immediately: %s",
+                        ruta_str,
+                    )
                 else:
                     failed += 1
                     intentos = int(failures_map.get(ruta_str, 0)) + 1
