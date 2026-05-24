@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import os
+import threading
 from pathlib import Path
 from datetime import datetime
 
@@ -10,12 +11,49 @@ class VideoDatabase:
     DB_FILE = "videos.db"
     
     def __init__(self):
-        self.conn = None
+        self._main_conn = None       # connection owned by the main thread
+        self._local = threading.local()  # per-background-thread connections
+        self._db_file = self.DB_FILE
         self._db_ok = True
         self._salvaged_stats = []
         self._salvaged_hashes = []
         self.inicializar_db()
-    
+
+    # ------------------------------------------------------------------
+    # Thread-aware connection property
+    # ------------------------------------------------------------------
+    @property
+    def conn(self):
+        """Return the appropriate SQLite connection for the calling thread.
+
+        Main thread  → shared ``_main_conn`` (created during init).
+        Other threads → a per-thread connection created on first use so that
+                        concurrent background operations never share a
+                        connection object and cannot corrupt each other.
+        """
+        if threading.current_thread() is threading.main_thread():
+            return self._main_conn
+        local_conn = getattr(self._local, 'conn', None)
+        if local_conn is None:
+            local_conn = sqlite3.connect(
+                self._db_file, check_same_thread=False, timeout=30
+            )
+            local_conn.row_factory = sqlite3.Row
+            try:
+                local_conn.execute("PRAGMA journal_mode=WAL")
+                local_conn.execute("PRAGMA synchronous=NORMAL")
+                local_conn.execute("PRAGMA temp_store=MEMORY")
+                local_conn.execute("PRAGMA cache_size=-16384")  # 16 MB
+            except Exception:
+                pass
+            self._local.conn = local_conn
+        return local_conn
+
+    @conn.setter
+    def conn(self, value):
+        """Allow legacy assignment (only used during init on main thread)."""
+        self._main_conn = value
+
     def _try_recover_db(self):
         """Recover the corrupt DB. Strategy:
         1. Direct table SELECT (works when only free-list/schema pages are corrupt)
@@ -145,6 +183,7 @@ class VideoDatabase:
 
     def inicializar_db(self):
         """Crea las tablas si no existen y migra datos de JSON si es necesario."""
+        self._db_file = str(Path(self.DB_FILE).resolve())
         try:
             self.conn = sqlite3.connect(self.DB_FILE, check_same_thread=False, timeout=30)
             self.conn.row_factory = sqlite3.Row
