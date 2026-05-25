@@ -4445,16 +4445,6 @@ class VideoBrowserApp(QMainWindow):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        def _make_row_shrinkable(row_layout):
-            for i in range(row_layout.count()):
-                item = row_layout.itemAt(i)
-                w = item.widget()
-                if w is None:
-                    continue
-                pol = w.sizePolicy()
-                w.setMinimumWidth(0)
-                w.setSizePolicy(QSizePolicy.Policy.Ignored, pol.verticalPolicy())
-
         # -- toolbar --
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -4527,7 +4517,6 @@ class VideoBrowserApp(QMainWindow):
         self.btn_view_pending_ops.setToolTip("Muestra el detalle de todas las operaciones pendientes y bloqueadas")
         self.btn_view_pending_ops.clicked.connect(self._show_pending_ops_dialog)
         bar.addWidget(self.btn_view_pending_ops)
-        _make_row_shrinkable(bar)
         root.addLayout(bar)
 
         # -- buscador --
@@ -4545,7 +4534,6 @@ class VideoBrowserApp(QMainWindow):
         self.lbl_hint = QLabel("Enter: reproducir  |  F11: pantalla completa  |  Arrastra divisor para agrandar video")
         self.lbl_hint.setObjectName("count")
         search_row.addWidget(self.lbl_hint)
-        _make_row_shrinkable(search_row)
         root.addLayout(search_row)
 
         # -- filtros --
@@ -4572,7 +4560,6 @@ class VideoBrowserApp(QMainWindow):
         self.lbl_hash = QLabel("")
         self.lbl_hash.setObjectName("count")
         filtros_row.addWidget(self.lbl_hash)
-        _make_row_shrinkable(filtros_row)
         root.addLayout(filtros_row)
 
         # -- splitter: reproductor (centro) + lista (derecha) --
@@ -4623,7 +4610,6 @@ class VideoBrowserApp(QMainWindow):
         # ===== Centro: reproductor grande =====
         center = QWidget()
         center.setObjectName("centerCol")
-        center.setMinimumWidth(0)
         ccol = QVBoxLayout(center)
         ccol.setContentsMargins(0, 0, 0, 0)
         ccol.setSpacing(6)
@@ -4635,7 +4621,6 @@ class VideoBrowserApp(QMainWindow):
         # ===== Columna derecha: recomendados + lista de vídeos =====
         right = QWidget()
         right.setObjectName("rightCol")
-        right.setMinimumWidth(0)
         rcol = QVBoxLayout(right)
         rcol.setContentsMargins(0, 0, 0, 0)
         rcol.setSpacing(6)
@@ -4668,7 +4653,6 @@ class VideoBrowserApp(QMainWindow):
         self.reco_list.setGridSize(QSize(204, 156))
         self.reco_list.setWordWrap(True)
         self.reco_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.reco_list.setMinimumWidth(0)
         self.reco_list.setMaximumHeight(182)
         self.reco_list.itemClicked.connect(self._on_reco_item_clicked)
         self.reco_list.horizontalScrollBar().valueChanged.connect(self._on_reco_scroll_changed)
@@ -4752,7 +4736,6 @@ class VideoBrowserApp(QMainWindow):
             lst.setSpacing(12)
             lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             lst.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            lst.setMinimumWidth(0)
             lst.setIconSize(QSize(344, 192))
             lst.setGridSize(QSize(392, 316))
             lst.setWordWrap(True)
@@ -4838,7 +4821,6 @@ class VideoBrowserApp(QMainWindow):
         self.tabla.cellDoubleClicked.connect(lambda r, c: self.reproducir_video_actual())
         self.tabla.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabla.customContextMenuRequested.connect(self._tabla_context_menu)
-        self.tabla.setMinimumWidth(0)
         top_layout.addWidget(self.tabla, 1)
 
         # progress (al pie de la columna derecha)
@@ -4981,7 +4963,6 @@ class VideoBrowserApp(QMainWindow):
         self.player_pos = QLabel("00:00 / 00:00")
         self.player_pos.setObjectName("count")
         player_row.addWidget(self.player_pos)
-        _make_row_shrinkable(player_row)
         dl.addLayout(player_row)
 
         self.player_slider = _SeekSlider(Qt.Orientation.Horizontal)
@@ -5071,7 +5052,6 @@ class VideoBrowserApp(QMainWindow):
         btn_duplis.clicked.connect(self.borrar_duplicados_carpeta)
         btns.addWidget(btn_duplis)
 
-        _make_row_shrinkable(btns)
         dl.addLayout(btns)
         ccol.addWidget(detail, 1)
 
@@ -5082,9 +5062,8 @@ class VideoBrowserApp(QMainWindow):
         splitter.setStretchFactor(0, 6)
         splitter.setStretchFactor(1, 4)
         splitter.setSizes([820, 480])
-        splitter.setChildrenCollapsible(True)
-        splitter.setCollapsible(0, True)
-        splitter.setCollapsible(1, True)
+        splitter.setCollapsible(0, False)
+        splitter.setCollapsible(1, False)
         root.addWidget(splitter, 1)
 
         # filtro global de eventos para auto-cerrar el sidebar al pulsar fuera
