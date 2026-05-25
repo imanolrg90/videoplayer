@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
     QComboBox, QSlider, QRubberBand, QSizePolicy, QStyle,
     QListWidget, QListWidgetItem, QSpinBox, QStackedWidget, QPlainTextEdit,
     QGraphicsBlurEffect,
-    QListView, QTreeView, QStyleOptionSlider
+    QListView, QTreeView, QStyleOptionSlider, QLayout
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, pyqtSlot, QSize, QByteArray
 from PyQt6.QtCore import QTimer, QMetaObject, Q_ARG, QRect, QPoint, QEvent
@@ -4442,6 +4442,7 @@ class VideoBrowserApp(QMainWindow):
         central.setMinimumSize(0, 0)
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
@@ -5062,8 +5063,9 @@ class VideoBrowserApp(QMainWindow):
         splitter.setStretchFactor(0, 6)
         splitter.setStretchFactor(1, 4)
         splitter.setSizes([820, 480])
-        splitter.setCollapsible(0, False)
-        splitter.setCollapsible(1, False)
+        splitter.setChildrenCollapsible(True)
+        splitter.setCollapsible(0, True)
+        splitter.setCollapsible(1, True)
         root.addWidget(splitter, 1)
 
         # filtro global de eventos para auto-cerrar el sidebar al pulsar fuera
