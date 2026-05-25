@@ -3699,6 +3699,7 @@ class VideoBrowserApp(QMainWindow):
         super().__init__()
         self.setWindowTitle("Video Manager")
         self.resize(1200, 750)
+        self.setMinimumSize(0, 0)
         # Maximize on first show (deferred so the window handle exists).
         QTimer.singleShot(0, self.showMaximized)
         self._privacy_locked = False
@@ -4440,6 +4441,7 @@ class VideoBrowserApp(QMainWindow):
 
     def _build_ui(self):
         central = QWidget()
+        central.setMinimumSize(0, 0)
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(12, 12, 12, 12)
@@ -4740,7 +4742,7 @@ class VideoBrowserApp(QMainWindow):
             lst.setGridSize(QSize(392, 316))
             lst.setWordWrap(True)
             lst.setTextElideMode(Qt.TextElideMode.ElideRight)
-            lst.setMinimumHeight(356)
+            lst.setMinimumHeight(0)
             lst.setMaximumHeight(356)
             lst.itemClicked.connect(self._on_dashboard_item_clicked)
             self._dashboard_wheel_targets.add(lst)
@@ -4850,13 +4852,13 @@ class VideoBrowserApp(QMainWindow):
         self.preview_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self.video_widget = QVideoWidget()
-        self.video_widget.setMinimumHeight(220)
+        self.video_widget.setMinimumHeight(0)
         self.video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.video_widget.installEventFilter(self)
         self.preview_stack.addWidget(self.video_widget)
 
         self.photo_preview_label = QLabel()
-        self.photo_preview_label.setMinimumHeight(220)
+        self.photo_preview_label.setMinimumHeight(0)
         self.photo_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.photo_preview_label.setStyleSheet("background:#101010; color:#666; border:1px solid #2a2a2a;")
         self.photo_preview_label.setText("Haz clic en una foto para previsualizarla")
