@@ -3700,8 +3700,6 @@ class VideoBrowserApp(QMainWindow):
         self.setWindowTitle("Video Manager")
         self.resize(1200, 750)
         self.setMinimumSize(0, 0)
-        # Maximize on first show (deferred so the window handle exists).
-        QTimer.singleShot(0, self.showMaximized)
         self._privacy_locked = False
         self._privacy_blur_effect = None
         self._privacy_overlay = None
@@ -4742,7 +4740,7 @@ class VideoBrowserApp(QMainWindow):
             lst.setGridSize(QSize(392, 316))
             lst.setWordWrap(True)
             lst.setTextElideMode(Qt.TextElideMode.ElideRight)
-            lst.setMinimumHeight(0)
+            lst.setMinimumHeight(356)
             lst.setMaximumHeight(356)
             lst.itemClicked.connect(self._on_dashboard_item_clicked)
             self._dashboard_wheel_targets.add(lst)
@@ -12786,7 +12784,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     w = VideoBrowserApp()
-    w.showMaximized()
+    w.show()
     # Ejecuta renombrados diferidos (fotos _rwd y favoritos) al iniciar.
     QTimer.singleShot(2000, w._run_startup_deferred_renames)
     # Carpeta inicial por argumento: python abrearch_premium.py "D:\videos"
