@@ -7260,6 +7260,23 @@ class VideoBrowserApp(QMainWindow):
             lay.setContentsMargins(10, 10, 10, 10)
             lay.setSpacing(8)
 
+            # ── Part 0: Live split stats (only when photo mode is open) ──
+            foto_win = getattr(self, '_foto_window', None)
+            if foto_win is not None and getattr(foto_win, '_panels', None):
+                lbl_splits_hdr = QLabel("Sesión actual (modo fotos):")
+                lbl_splits_hdr.setObjectName("count")
+                lay.addWidget(lbl_splits_hdr)
+                txt_splits = QPlainTextEdit()
+                txt_splits.setReadOnly(True)
+                txt_splits.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+                txt_splits.setFixedHeight(80)
+                txt_splits.setStyleSheet(
+                    "QPlainTextEdit { background:#141414; color:#FFD700; font-family:Consolas,monospace; font-size:12px; font-weight:600; }"
+                )
+                lines = [f"{p._carpeta.name} - {p._items_shown}" for p in foto_win._panels]
+                txt_splits.setPlainText("\n".join(lines))
+                lay.addWidget(txt_splits)
+
             # ── Part 1: Cumulative totals across all log files ──
             lbl_totales = QLabel("Items vistos por carpeta (todos los días):")
             lbl_totales.setObjectName("count")
