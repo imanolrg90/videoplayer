@@ -2993,7 +2993,7 @@ class _PhotoPanel(QFrame):
                     self._stack.setCurrentIndex(0)
                     self._render()
                     self._view_elapsed = 0.0
-                    self._resume_view_clock()
+                    self._sync_hover_state()
                     self._update_timer_ui()
                     self._update_fav_button()
                     QTimer.singleShot(0, self._ctrl_overlay.raise_)
@@ -3005,7 +3005,7 @@ class _PhotoPanel(QFrame):
                 self._player.setSource(QUrl.fromLocalFile(str(ruta)))
                 self._player.play()
                 self._view_elapsed = 0.0
-                self._resume_view_clock()
+                self._sync_hover_state()
                 self._update_timer_ui()
                 self._update_fav_button()
                 QTimer.singleShot(0, self._ctrl_overlay.raise_)
@@ -3045,6 +3045,20 @@ class _PhotoPanel(QFrame):
         self._panel_paused = False
         self.avanzar()
         self._panel_paused = paused_backup
+
+    def _sync_hover_state(self):
+        """Recalcula _hover_paused comprobando si el cursor está físicamente sobre
+        _img_lbl. Necesario tras acciones que llaman a processEvents() (renombrados)
+        porque Qt puede disparar Leave sintéticos sin que el cursor se haya movido."""
+        cursor_pos = QCursor.pos()
+        over_img = self._img_lbl.rect().contains(self._img_lbl.mapFromGlobal(cursor_pos))
+        is_photo = (self._current_ruta and not self._is_video(self._current_ruta))
+        if over_img and is_photo and not self._panel_paused:
+            self._hover_paused = True
+            self._pause_view_clock()
+        else:
+            self._hover_paused = False
+            self._resume_view_clock()
 
     def avanzar_si_toca(self, segundos: int):
         """Advance only photos by timer; videos advance on EndOfMedia."""
