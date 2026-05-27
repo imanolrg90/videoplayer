@@ -2396,6 +2396,7 @@ class _PhotoPanel(QFrame):
         self._view_started_at = None
         self._view_elapsed = 0.0
         self._ignore_end_of_media_until = 0.0
+        self._orden = None  # None | 'menos' | 'mas'
         self.setStyleSheet("background:#111;")
         _lay = QVBoxLayout(self)
         _lay.setContentsMargins(0, 0, 0, 0)
@@ -2562,7 +2563,36 @@ class _PhotoPanel(QFrame):
             )
         except (PermissionError, OSError):
             self._items = []
-        random.shuffle(self._items)
+        if self._orden:
+            self._apply_order()
+        else:
+            random.shuffle(self._items)
+        self._idx = 0
+
+    def _apply_order(self):
+        """Sort self._items by view count. Requires self._orden ('menos'|'mas') and self._db."""
+        if not self._orden or not self._db:
+            return
+        ascending = (self._orden == 'menos')
+        counts: dict = {}
+        try:
+            cursor = self._db.conn.cursor()
+            for ruta in self._items:
+                ruta_str = str(ruta).replace("\\", "/")
+                cursor.execute(
+                    "SELECT reproducciones FROM video_stats WHERE ruta = ?",
+                    (ruta_str,)
+                )
+                row = cursor.fetchone()
+                counts[ruta] = row['reproducciones'] if row else 0
+        except Exception:
+            return
+        self._items.sort(key=lambda r: counts.get(r, 0), reverse=not ascending)
+
+    def set_orden(self, orden):
+        """Apply an ordering to this panel. orden: None | 'menos' | 'mas'."""
+        self._orden = orden
+        self._load_items()
         self._idx = 0
 
     def _is_image(self, ruta: Path):
@@ -2779,6 +2809,16 @@ class _PhotoPanel(QFrame):
             self._view_started_at = time.time() if not self._panel_paused else None
         self._update_timer_ui()
 
+    def _update_halo(self):
+        """Show a yellow halo border when the current item is a favourite."""
+        is_fav = bool(self._current_ruta and self._is_top(self._current_ruta))
+        if is_fav:
+            self.setStyleSheet("background:#FFD700;")
+            self.layout().setContentsMargins(3, 3, 3, 0)
+        else:
+            self.setStyleSheet("background:#111;")
+            self.layout().setContentsMargins(0, 0, 0, 0)
+
     def _update_fav_button(self):
         is_fav = bool(
             self._current_ruta
@@ -2790,6 +2830,7 @@ class _PhotoPanel(QFrame):
             if is_fav else
             "Marcar como favorito (añade «top »)"
         )
+        self._update_halo()
 
     def _set_caption(self, ruta: Path):
         prefix = "🎬 " if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""
@@ -3081,6 +3122,7 @@ class PhotoSlideshowWindow(QWidget):
         self._log_callback = log_callback
         self._panels: list = []
         self._paused = False
+        self._orden = None  # None | 'menos' | 'mas'
         self.setWindowTitle("Presentación de Fotos")
         self.setStyleSheet("background:#000;")
         self.resize(1400, 840)
@@ -3179,6 +3221,11 @@ class PhotoSlideshowWindow(QWidget):
         btn_add.clicked.connect(self._add_panel)
         bar_lay.addWidget(btn_add)
 
+        self._btn_orden = QPushButton("⇕ Orden")
+        self._btn_orden.setStyleSheet(_btn_css)
+        self._btn_orden.clicked.connect(self._on_orden_clicked)
+        bar_lay.addWidget(self._btn_orden)
+
         self._lbl_info = QLabel(
             f"{len(self._carpetas)} carpeta{'s' if len(self._carpetas) != 1 else ''}  ·  "
             f"Cambio cada {self._segundos}s  ·  Espacio: pausa  ·  F11: pantalla completa  ·  "
@@ -3249,6 +3296,8 @@ class PhotoSlideshowWindow(QWidget):
         p._swap_callback = self._swap_panels
         p._change_folder_callback = self._change_panel_folder
         p._remove_split_callback = self._remove_panel
+        if self._orden:
+            p.set_orden(self._orden)
         return p
 
     def _rebuild_grid(self):
@@ -3355,6 +3404,32 @@ class PhotoSlideshowWindow(QWidget):
             self.showNormal()
         else:
             self.showFullScreen()
+
+    def _on_orden_clicked(self):
+        menu = QMenu(self)
+        act_sin = menu.addAction("Sin orden (aleatorio)")
+        act_menos = menu.addAction("↓ Menos vistas primero")
+        act_mas = menu.addAction("↑ Más vistas primero")
+        for act, val in ((act_sin, None), (act_menos, 'menos'), (act_mas, 'mas')):
+            act.setCheckable(True)
+            act.setChecked(self._orden == val)
+        action = menu.exec(self._btn_orden.mapToGlobal(
+            self._btn_orden.rect().bottomLeft()
+        ))
+        if action == act_sin:
+            self._set_orden_todos(None)
+        elif action == act_menos:
+            self._set_orden_todos('menos')
+        elif action == act_mas:
+            self._set_orden_todos('mas')
+
+    def _set_orden_todos(self, orden):
+        """Apply ordering to all panels and update button label."""
+        self._orden = orden
+        labels = {None: "⇕ Orden", 'menos': "⇕ Menos vistas", 'mas': "⇕ Más vistas"}
+        self._btn_orden.setText(labels.get(orden, "⇕ Orden"))
+        for p in self._panels:
+            p.set_orden(orden)
 
     def keyPressEvent(self, ev):
         k = ev.key()
