@@ -7315,71 +7315,6 @@ class VideoBrowserApp(QMainWindow):
 
                 btn_borrar_sesion.clicked.connect(_borrar_sesion_fotos)
 
-            # ── Part 1: Cumulative totals across all log files ──
-            lbl_totales = QLabel("Totales acumulados:")
-            lbl_totales.setObjectName("count")
-            lay.addWidget(lbl_totales)
-
-            txt_totales = QPlainTextEdit()
-            txt_totales.setReadOnly(False)
-            txt_totales.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-            txt_totales.setFixedHeight(180)
-            txt_totales.setStyleSheet(
-                "QPlainTextEdit { background:#141414; color:#c8d0da; font-family:Consolas,monospace; font-size:12px; }"
-            )
-            txt_totales.setToolTip("Editable: aquí puedes ajustar manualmente los totales acumulados mostrados.")
-            lay.addWidget(txt_totales)
-
-            top_totals_row = QHBoxLayout()
-            top_totals_row.setSpacing(6)
-            btn_save_totales = QPushButton("Guardar totales")
-            btn_save_totales.setToolTip("Guarda esta parte superior como acumulado persistente")
-            top_totals_row.addWidget(btn_save_totales)
-            top_totals_row.addStretch()
-            lay.addLayout(top_totals_row)
-
-            def _secs_to_points(secs):
-                # Puntos del log: minutos redondeados hacia arriba si >=30s.
-                import math as _math
-                secs = max(0, int(secs))
-                if secs < 30:
-                    return 0
-                return int(_math.ceil(secs / 60.0))
-
-            def _parse_log_lines_to_secs(text):
-                import re as _re
-                totals = {}  # carpeta -> segundos acumulados
-                for raw in text.splitlines():
-                    line = raw.strip()
-                    if not line or " - " not in line:
-                        continue
-                    carpeta, resumen = line.split(" - ", 1)
-                    carpeta = carpeta.strip()
-                    resumen = resumen.strip()
-                    if not carpeta:
-                        continue
-                    m_s = _re.search(r"^(\d+)s", resumen)
-                    m_m = _re.search(r"^(\d+)$", resumen)
-                    if m_s:
-                        secs = int(m_s.group(1))
-                    elif m_m:
-                        secs = int(m_m.group(1)) * 60
-                    else:
-                        continue
-                    totals[carpeta] = totals.get(carpeta, 0) + max(0, secs)
-                return totals
-
-            def _format_secs_sorted_lines(totals, as_seconds=True):
-                if not totals:
-                    return "(sin datos)" if as_seconds else ""
-                ordered = sorted(
-                    totals.items(),
-                    key=lambda kv: (-_secs_to_points(kv[1]), -int(kv[1]), str(kv[0]).lower())
-                )
-                if as_seconds:
-                    return "\n".join(f"{carpeta} - {int(secs)}s" for carpeta, secs in ordered)
-                return "\n".join(f"{carpeta} - {_secs_to_points(secs)}" for carpeta, secs in ordered)
-
             def _parse_log_lines_to_vistas(text):
                 import re as _re
                 totals = {}
@@ -7412,30 +7347,6 @@ class VideoBrowserApp(QMainWindow):
                 )
                 return "\n".join(f"{carpeta} - {v}" for carpeta, v in ordered)
 
-            def _build_totales():
-                if override_totals_path.exists():
-                    try:
-                        ov = _parse_log_lines_to_vistas(
-                            override_totals_path.read_text(encoding="utf-8", errors="replace")
-                        )
-                        if ov:
-                            return _format_vistas_sorted_lines(ov)
-                    except Exception:
-                        pass
-                totals = {}
-                for p in log_files:
-                    try:
-                        fv = _parse_log_lines_to_vistas(
-                            p.read_text(encoding="utf-8", errors="replace")
-                        )
-                        for carpeta, v in fv.items():
-                            totals[carpeta] = totals.get(carpeta, 0) + v
-                    except Exception:
-                        pass
-                return _format_vistas_sorted_lines(totals)
-
-            txt_totales.setPlainText(_build_totales())
-
             # ── Part 2: Current daily log (editable) ──
             lbl_diario = QLabel("Log del día:")
             lbl_diario.setObjectName("count")
@@ -7450,10 +7361,8 @@ class VideoBrowserApp(QMainWindow):
             top.addWidget(cmb, 1)
             btn_reload = QPushButton("Recargar")
             btn_save = QPushButton("Guardar")
-            btn_del_total = QPushButton("Borrar total carpeta")
             top.addWidget(btn_reload)
             top.addWidget(btn_save)
-            top.addWidget(btn_del_total)
             lay.addLayout(top)
 
             editor = QPlainTextEdit()
@@ -7494,64 +7403,12 @@ class VideoBrowserApp(QMainWindow):
                     p.write_text(_format_vistas_sorted_lines(vistas), encoding="utf-8")
                     editor.setPlainText(_format_vistas_sorted_lines(vistas))
                     status.setText(f"Guardado: {p.name}")
-                    txt_totales.setPlainText(_build_totales())
                 except Exception as ex:
                     status.setText(f"Error al guardar: {ex}")
-
-            def _delete_total_folder():
-                try:
-                    totals = _parse_log_lines_to_vistas(txt_totales.toPlainText())
-                    carpetas = sorted(totals.keys(), key=lambda s: s.lower())
-                    if not carpetas:
-                        QMessageBox.information(self, "LOG", "No hay carpetas acumuladas para borrar.")
-                        return
-                    carpeta, ok = QInputDialog.getItem(
-                        self,
-                        "Borrar total por carpeta",
-                        "Carpeta a eliminar del acumulado:",
-                        carpetas,
-                        0,
-                        False,
-                    )
-                    if not ok or not carpeta:
-                        return
-                    borradas = 0
-                    target_files = [override_totals_path] if override_totals_path.exists() else list(log_files)
-                    for p in target_files:
-                        try:
-                            fv = _parse_log_lines_to_vistas(
-                                p.read_text(encoding="utf-8", errors="replace")
-                            )
-                            if carpeta not in fv:
-                                continue
-                            fv.pop(carpeta, None)
-                            p.write_text(_format_vistas_sorted_lines(fv), encoding="utf-8")
-                            borradas += 1
-                        except Exception:
-                            continue
-                    txt_totales.setPlainText(_build_totales())
-                    _load_selected()
-                    status.setText(f"Carpeta borrada del acumulado: {carpeta} ({borradas} archivo(s) de log)")
-                except Exception as ex:
-                    status.setText(f"Error borrando acumulado: {ex}")
-
-            def _save_totales_override():
-                try:
-                    vistas = _parse_log_lines_to_vistas(txt_totales.toPlainText())
-                    override_totals_path.write_text(
-                        _format_vistas_sorted_lines(vistas),
-                        encoding="utf-8",
-                    )
-                    txt_totales.setPlainText(_build_totales())
-                    status.setText(f"Totales guardados: {override_totals_path.name}")
-                except Exception as ex:
-                    status.setText(f"Error guardando totales: {ex}")
 
             cmb.currentIndexChanged.connect(lambda _i: _load_selected())
             btn_reload.clicked.connect(_load_selected)
             btn_save.clicked.connect(_save_selected)
-            btn_del_total.clicked.connect(_delete_total_folder)
-            btn_save_totales.clicked.connect(_save_totales_override)
 
             _load_selected()
             dlg.exec()
