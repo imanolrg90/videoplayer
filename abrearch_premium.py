@@ -7167,7 +7167,7 @@ class VideoBrowserApp(QMainWindow):
                     resumen = resumen.strip()
                     if not carpeta:
                         continue
-                    m_s = _re.search(r"^(\d+)s$", resumen)
+                    m_s = _re.search(r"^(\d+)s", resumen)
                     m_m = _re.search(r"^(\d+)$", resumen)
                     if m_s:
                         secs = int(m_s.group(1))
@@ -7538,6 +7538,11 @@ class VideoBrowserApp(QMainWindow):
         normalized = defaultdict(lambda: {"vistas": 0, "segundos": 0})
         for carpeta, data in self._daily_folder_stats.items():
             bucket = self._folder_log_bucket(carpeta)
+            if not bucket:
+                # Fall back to last path component so photo-mode entries (full abs paths
+                # not under ruta_raiz) are never silently discarded.
+                raw = str(carpeta).replace("\\", "/").rstrip("/")
+                bucket = raw.rsplit("/", 1)[-1].strip() or raw
             if not bucket:
                 continue
             normalized[bucket]["vistas"] += int(data.get("vistas", 0))
