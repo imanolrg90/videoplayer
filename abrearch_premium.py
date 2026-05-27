@@ -2699,7 +2699,17 @@ class _PhotoPanel(QFrame):
             self._db.renombrar_ruta(old_path, new_path)
         if self._current_ruta == old_path:
             self._current_ruta = new_path
+        self._recalc_pcts()
         return new_path
+
+    def _recalc_pcts(self):
+        total = len(self._items)
+        if total:
+            self._pct_revisados = int(round(sum(1 for it in self._items if self._is_viewed(it)) * 100 / total))
+            self._pct_favoritos = int(round(sum(1 for it in self._items if self._is_top(it)) * 100 / total))
+        else:
+            self._pct_revisados = 0
+            self._pct_favoritos = 0
 
     def _mark_as_viewed(self, ruta: Path):
         if not ruta or not ruta.exists() or self._is_viewed(ruta):
