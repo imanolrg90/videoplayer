@@ -7515,7 +7515,8 @@ class VideoBrowserApp(QMainWindow):
             secs = int(data.get("segundos", 0))
             if secs < 1:
                 continue
-            lineas.append(f"{carpeta} - {secs}s")
+            vistas = int(data.get("vistas", 0))
+            lineas.append(f"{carpeta} - {secs}s - {vistas} items vistos")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lineas) + "\n")
