@@ -3466,7 +3466,8 @@ class PhotoSlideshowWindow(QWidget):
         self._rebuild_grid()
 
     def _change_panel_folder(self, panel):
-        folder = QFileDialog.getExistingDirectory(self, "Seleccionar nueva carpeta")
+        start_dir = str(panel._carpeta) if panel._carpeta and panel._carpeta.exists() else ""
+        folder = QFileDialog.getExistingDirectory(self, "Seleccionar nueva carpeta", start_dir)
         if not folder:
             return
         panel._carpeta = Path(folder)
