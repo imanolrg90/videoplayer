@@ -2396,6 +2396,8 @@ class _PhotoPanel(QFrame):
         self._filtro_estado = 'todos'   # 'todos' | 'revisados' | 'sin_revisar'
         self._filtro_tipo = 'todos'      # 'todos' | 'fotos' | 'videos'
         self._items_shown = 0            # items vistos en esta sesion
+        self._pct_revisados = 0
+        self._pct_favoritos = 0
         self._view_started_at = None
         self._view_elapsed = 0.0
         self._ignore_end_of_media_until = 0.0
@@ -2567,6 +2569,15 @@ class _PhotoPanel(QFrame):
             )
         except (PermissionError, OSError):
             self._items = []
+        total = len(self._items)
+        if total:
+            revisados = sum(1 for it in self._items if self._is_viewed(it))
+            favoritos = sum(1 for it in self._items if self._is_top(it))
+            self._pct_revisados = int(round(revisados * 100 / total))
+            self._pct_favoritos = int(round(favoritos * 100 / total))
+        else:
+            self._pct_revisados = 0
+            self._pct_favoritos = 0
         if self._orden:
             self._apply_order()
         else:
@@ -2901,8 +2912,9 @@ class _PhotoPanel(QFrame):
         vistas_str = f"  👁 {vistas}" if vistas else ""
         total = len(self._items)
         total_str = f"  [{total}]" if total else ""
+        pct_str = f"  Rev:{self._pct_revisados}%  ⭐{self._pct_favoritos}%"
         self._caption.setText(
-            f"  {top_mark}{self._carpeta.name}{total_str}  ·  {prefix}{ruta.name}{vistas_str}  "
+            f"  {top_mark}{self._carpeta.name}{total_str}{pct_str}  ·  {prefix}{ruta.name}{vistas_str}  "
         )
 
     # ── public ──
@@ -3330,12 +3342,6 @@ class PhotoSlideshowWindow(QWidget):
         self._lbl_info.setStyleSheet("color:#555; font-size:9px;")
         bar_lay.addWidget(self._lbl_info, 1)
 
-        self._lbl_stats = QLabel("")
-        self._lbl_stats.setStyleSheet(
-            "color:#e0e0e0; font-size:11px; font-weight:600; padding:0 6px;"
-        )
-        bar_lay.addWidget(self._lbl_stats)
-
         btn_close = QPushButton("✕ Cerrar")
         btn_close.setStyleSheet(_btn_css.replace("color:#ddd", "color:#ff7070"))
         btn_close.clicked.connect(self.close)
@@ -3494,8 +3500,6 @@ class PhotoSlideshowWindow(QWidget):
     def _tick(self):
         for p in self._panels:
             p.avanzar_si_toca(self._segundos)
-        parts = [f"{p._carpeta.name} - {p._items_shown}" for p in self._panels]
-        self._lbl_stats.setText("   ·   ".join(parts))
 
     def _toggle_pause(self):
         if self._paused:
