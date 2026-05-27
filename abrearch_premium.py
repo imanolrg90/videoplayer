@@ -3460,6 +3460,11 @@ class PhotoSlideshowWindow(QWidget):
 
     def _on_orden_clicked(self):
         menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background:#2a2a2a; color:#fff; border:1px solid #555; }"
+            "QMenu::item:selected { background:#3a6ec0; color:#fff; }"
+            "QMenu::item:checked { color:#FFD700; }"
+        )
         act_sin = menu.addAction("Sin orden (aleatorio)")
         act_menos = menu.addAction("↓ Menos vistas primero")
         act_mas = menu.addAction("↑ Más vistas primero")
