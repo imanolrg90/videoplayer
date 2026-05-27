@@ -2436,9 +2436,9 @@ class _PhotoPanel(QFrame):
         self._caption = QLabel(carpeta.name)
         self._caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._caption.setStyleSheet(
-            "background:rgba(0,0,0,200); color:#bbb; font-size:9px; padding:2px 8px;"
+            "background:rgba(0,0,0,210); color:#e8e8e8; font-size:12px; font-weight:600; padding:4px 10px;"
         )
-        self._caption.setFixedHeight(18)
+        self._caption.setFixedHeight(26)
         _lay.addWidget(self._caption)
 
         time_row = QHBoxLayout()
