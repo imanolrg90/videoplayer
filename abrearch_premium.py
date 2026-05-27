@@ -2929,6 +2929,14 @@ class _PhotoPanel(QFrame):
             self._idx += 1
             if self._solo_favoritos and not self._is_top(ruta):
                 continue
+            if self._filtro_estado == 'revisados' and not self._is_viewed(ruta):
+                continue
+            if self._filtro_estado == 'sin_revisar' and self._is_viewed(ruta):
+                continue
+            if self._filtro_tipo == 'fotos' and self._is_video(ruta):
+                continue
+            if self._filtro_tipo == 'videos' and not self._is_video(ruta):
+                continue
             if ruta.suffix.lower() in EXTENSIONES_IMAGEN:
                 pm = QPixmap(str(ruta))
                 if not pm.isNull():
