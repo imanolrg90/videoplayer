@@ -7267,9 +7267,15 @@ class VideoBrowserApp(QMainWindow):
             # ── Part 0: Live split stats (only when photo mode is open) ──
             foto_win = getattr(self, '_foto_window', None)
             if foto_win is not None and getattr(foto_win, '_panels', None):
+                hdr_row = QHBoxLayout()
                 lbl_splits_hdr = QLabel("Sesión actual (modo fotos):")
                 lbl_splits_hdr.setObjectName("count")
-                lay.addWidget(lbl_splits_hdr)
+                hdr_row.addWidget(lbl_splits_hdr)
+                hdr_row.addStretch()
+                btn_borrar_sesion = QPushButton("🗑 Borrar sesión")
+                btn_borrar_sesion.setToolTip("Resetea a 0 el contador de items vistos de todos los splits")
+                hdr_row.addWidget(btn_borrar_sesion)
+                lay.addLayout(hdr_row)
                 txt_splits = QPlainTextEdit()
                 txt_splits.setReadOnly(True)
                 txt_splits.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -7280,6 +7286,15 @@ class VideoBrowserApp(QMainWindow):
                 lines = [f"{p._carpeta.name} - {p._items_shown}" for p in foto_win._panels]
                 txt_splits.setPlainText("\n".join(lines))
                 lay.addWidget(txt_splits)
+
+                def _borrar_sesion_fotos():
+                    for p in foto_win._panels:
+                        p._items_shown = 0
+                    txt_splits.setPlainText(
+                        "\n".join(f"{p._carpeta.name} - 0" for p in foto_win._panels)
+                    )
+
+                btn_borrar_sesion.clicked.connect(_borrar_sesion_fotos)
 
             # ── Part 1: Cumulative totals across all log files ──
             lbl_totales = QLabel("Items vistos por carpeta (todos los días):")
