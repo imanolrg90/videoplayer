@@ -2393,6 +2393,8 @@ class _PhotoPanel(QFrame):
         self._current_ruta: Path = None
         self._panel_paused = False
         self._solo_favoritos = False
+        self._filtro_estado = 'todos'   # 'todos' | 'revisados' | 'sin_revisar'
+        self._filtro_tipo = 'todos'      # 'todos' | 'fotos' | 'videos'
         self._view_started_at = None
         self._view_elapsed = 0.0
         self._ignore_end_of_media_until = 0.0
@@ -2599,9 +2601,18 @@ class _PhotoPanel(QFrame):
         return ruta.name.lower().startswith("top ")
 
     def _items_visibles(self):
-        if not self._solo_favoritos:
-            return self._items
-        return [it for it in self._items if self._is_top(it)]
+        items = self._items
+        if self._solo_favoritos:
+            items = [it for it in items if self._is_top(it)]
+        if self._filtro_estado == 'revisados':
+            items = [it for it in items if self._is_viewed(it)]
+        elif self._filtro_estado == 'sin_revisar':
+            items = [it for it in items if not self._is_viewed(it)]
+        if self._filtro_tipo == 'fotos':
+            items = [it for it in items if not self._is_video(it)]
+        elif self._filtro_tipo == 'videos':
+            items = [it for it in items if self._is_video(it)]
+        return items
 
     def _is_viewed(self, ruta: Path):
         if self._is_image(ruta):
@@ -2955,6 +2966,16 @@ class _PhotoPanel(QFrame):
         self._btn_only_fav.setText("solo favoritos ✓" if self._solo_favoritos else "solo favoritos")
         self.avanzar()
 
+    def set_filtro_estado(self, estado):
+        """estado: 'todos' | 'revisados' | 'sin_revisar'"""
+        self._filtro_estado = estado
+        self.avanzar()
+
+    def set_filtro_tipo(self, tipo):
+        """tipo: 'todos' | 'fotos' | 'videos'"""
+        self._filtro_tipo = tipo
+        self.avanzar()
+
     def _on_change_folder(self):
         if callable(self._change_folder_callback):
             self._change_folder_callback(self)
@@ -3175,7 +3196,9 @@ class PhotoSlideshowWindow(QWidget):
         self._log_callback = log_callback
         self._panels: list = []
         self._paused = False
-        self._orden = None  # None | 'menos' | 'mas'
+        self._orden = None          # None | 'menos' | 'mas'
+        self._filtro_estado = 'todos'  # 'todos' | 'revisados' | 'sin_revisar'
+        self._filtro_tipo = 'todos'    # 'todos' | 'fotos' | 'videos'
         self.setWindowTitle("Presentación de Fotos")
         self.setStyleSheet("background:#000;")
         self.resize(1400, 840)
@@ -3279,6 +3302,16 @@ class PhotoSlideshowWindow(QWidget):
         self._btn_orden.clicked.connect(self._on_orden_clicked)
         bar_lay.addWidget(self._btn_orden)
 
+        self._btn_estado = QPushButton("☑ Estado")
+        self._btn_estado.setStyleSheet(_btn_css)
+        self._btn_estado.clicked.connect(self._on_estado_clicked)
+        bar_lay.addWidget(self._btn_estado)
+
+        self._btn_tipo = QPushButton("🖼 Tipo")
+        self._btn_tipo.setStyleSheet(_btn_css)
+        self._btn_tipo.clicked.connect(self._on_tipo_clicked)
+        bar_lay.addWidget(self._btn_tipo)
+
         self._lbl_info = QLabel(
             f"{len(self._carpetas)} carpeta{'s' if len(self._carpetas) != 1 else ''}  ·  "
             f"Cambio cada {self._segundos}s  ·  Espacio: pausa  ·  F11: pantalla completa  ·  "
@@ -3351,6 +3384,8 @@ class PhotoSlideshowWindow(QWidget):
         p._remove_split_callback = self._remove_panel
         if self._orden:
             p.set_orden(self._orden)
+        p.set_filtro_estado(self._filtro_estado)
+        p.set_filtro_tipo(self._filtro_tipo)
         return p
 
     def _rebuild_grid(self):
@@ -3457,6 +3492,60 @@ class PhotoSlideshowWindow(QWidget):
             self.showNormal()
         else:
             self.showFullScreen()
+
+    _MENU_CSS = (
+        "QMenu { background:#2a2a2a; color:#fff; border:1px solid #555; }"
+        "QMenu::item:selected { background:#3a6ec0; color:#fff; }"
+        "QMenu::item:checked { color:#FFD700; }"
+    )
+
+    def _on_estado_clicked(self):
+        menu = QMenu(self)
+        menu.setStyleSheet(self._MENU_CSS)
+        acts = [
+            (menu.addAction("Todos"),        'todos'),
+            (menu.addAction("Sin revisar"),  'sin_revisar'),
+            (menu.addAction("Solo revisados"), 'revisados'),
+        ]
+        for act, val in acts:
+            act.setCheckable(True)
+            act.setChecked(self._filtro_estado == val)
+        action = menu.exec(self._btn_estado.mapToGlobal(self._btn_estado.rect().bottomLeft()))
+        for act, val in acts:
+            if action == act:
+                self._set_estado_todos(val)
+                break
+
+    def _set_estado_todos(self, estado):
+        self._filtro_estado = estado
+        labels = {'todos': "☑ Estado", 'sin_revisar': "☑ Sin revisar", 'revisados': "☑ Revisados"}
+        self._btn_estado.setText(labels.get(estado, "☑ Estado"))
+        for p in self._panels:
+            p.set_filtro_estado(estado)
+
+    def _on_tipo_clicked(self):
+        menu = QMenu(self)
+        menu.setStyleSheet(self._MENU_CSS)
+        acts = [
+            (menu.addAction("Todos"),   'todos'),
+            (menu.addAction("Fotos"),   'fotos'),
+            (menu.addAction("Vídeos"),  'videos'),
+        ]
+        for act, val in acts:
+            act.setCheckable(True)
+            act.setChecked(self._filtro_tipo == val)
+        action = menu.exec(self._btn_tipo.mapToGlobal(self._btn_tipo.rect().bottomLeft()))
+        for act, val in acts:
+            if action == act:
+                self._set_tipo_todos(val)
+                break
+
+    def _set_tipo_todos(self, tipo):
+        self._filtro_tipo = tipo
+        labels = {'todos': "🖼 Tipo", 'fotos': "🖼 Fotos", 'videos': "🎬 Vídeos"}
+        self._btn_tipo.setText(labels.get(tipo, "🖼 Tipo"))
+        for p in self._panels:
+            p.set_filtro_tipo(tipo)
 
     def _on_orden_clicked(self):
         menu = QMenu(self)
