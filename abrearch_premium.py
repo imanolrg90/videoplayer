@@ -2631,8 +2631,9 @@ class _PhotoPanel(QFrame):
         if self._is_top(ruta):
             return True
         if self._is_image(ruta):
-            return ruta.name.lower().startswith("rwd ") or ruta.name.lower().startswith("top rwd ")
-        return ruta.stem.lower().endswith("_rwd")
+            return ruta.name.lower().startswith("rwd ")
+        stem = ruta.stem.lower()
+        return stem.endswith("_rwd") or bool(re.search(r"_rwd_\d+$", stem))
 
     def _photo_parse_prefixes(self, ruta: Path):
         """Return (core_stem, is_top, is_rwd) for photo names with front prefixes."""
@@ -3915,10 +3916,12 @@ class _ScanWorker(QThread):
             ruta_norm = str(f).replace('\\', '/')
             size_bytes = sizes.get(ruta_norm, 0)
             stem_lower = f.stem.lower()
+            name_lower = f.name.lower()
             revisado = (
-                stem_lower.endswith('_rwd')
+                name_lower.startswith('top ')
+                or name_lower.startswith('rwd ')
+                or stem_lower.endswith('_rwd')
                 or bool(re.search(r'_rwd_\d+$', stem_lower))
-                or stats_map.get(ruta_norm, {}).get('fue_visto', False)
             )
             hasheado = ruta_norm in hash_set
             s = stats_map.get(ruta_norm, {})
@@ -6479,10 +6482,10 @@ class VideoBrowserApp(QMainWindow):
         return badge
 
     def _item_visto_marcador(self, ruta: Path):
-        if ruta.suffix.lower() in EXTENSIONES_IMAGEN:
-            n = ruta.name.lower()
-            return "✓" if (n.startswith("rwd ") or n.startswith("top rwd ")) else ""
-        return "✓" if ruta.stem.lower().endswith("_rwd") else ""
+        n = ruta.name.lower()
+        if n.startswith("top ") or n.startswith("rwd "):
+            return "✓"
+        return "✓" if (ruta.stem.lower().endswith("_rwd") or bool(re.search(r'_rwd_\d+$', ruta.stem.lower()))) else ""
 
     def _is_video_revisado(self, ruta: Path):
         if not ruta:
