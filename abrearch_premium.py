@@ -2736,6 +2736,10 @@ class _PhotoPanel(QFrame):
                 self._borrar_sin_confirmar()
                 event.accept()
                 return True
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
+                self.avanzar()
+                event.accept()
+                return True
         return super().eventFilter(obj, event)
 
     def _borrar_sin_confirmar(self):
