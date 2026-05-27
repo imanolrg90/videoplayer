@@ -2392,6 +2392,7 @@ class _PhotoPanel(QFrame):
         self._current_pm = None
         self._current_ruta: Path = None
         self._panel_paused = False
+        self._hover_paused = False
         self._solo_favoritos = False
         self._filtro_estado = 'todos'   # 'todos' | 'revisados' | 'sin_revisar'
         self._filtro_tipo = 'todos'      # 'todos' | 'fotos' | 'videos'
@@ -2744,6 +2745,20 @@ class _PhotoPanel(QFrame):
         self._view_started_at = None
 
     def eventFilter(self, obj, event):
+        if obj is self._img_lbl:
+            if event.type() == QEvent.Type.Enter:
+                # Pause on hover only for photos
+                if (not self._panel_paused
+                        and self._current_ruta
+                        and not self._is_video(self._current_ruta)):
+                    self._hover_paused = True
+                    self._pause_view_clock()
+                return False
+            if event.type() == QEvent.Type.Leave:
+                if self._hover_paused:
+                    self._hover_paused = False
+                    self._resume_view_clock()
+                return False
         if obj in (self._img_lbl, self._video_widget):
             if event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
                 # Double-click → toggle favorite.
@@ -3016,7 +3031,7 @@ class _PhotoPanel(QFrame):
     def avanzar_si_toca(self, segundos: int):
         """Advance only photos by timer; videos advance on EndOfMedia."""
         self._update_timer_ui()
-        if self._panel_paused or not self._current_ruta:
+        if self._panel_paused or self._hover_paused or not self._current_ruta:
             return
         if self._is_video(self._current_ruta):
             return
