@@ -2832,11 +2832,25 @@ class _PhotoPanel(QFrame):
         )
         self._update_halo()
 
+    def _get_reproducciones(self, ruta: Path) -> int:
+        if not self._db:
+            return 0
+        try:
+            cursor = self._db.conn.cursor()
+            ruta_str = str(ruta).replace("\\", "/")
+            cursor.execute("SELECT reproducciones FROM video_stats WHERE ruta = ?", (ruta_str,))
+            row = cursor.fetchone()
+            return row['reproducciones'] if row else 0
+        except Exception:
+            return 0
+
     def _set_caption(self, ruta: Path):
         prefix = "🎬 " if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""
         top_mark = "⭐ " if self._is_top(ruta) else ""
+        vistas = self._get_reproducciones(ruta)
+        vistas_str = f"  👁 {vistas}" if vistas else ""
         self._caption.setText(
-            f"  {top_mark}{self._carpeta.name}  ·  {prefix}{ruta.name}  "
+            f"  {top_mark}{self._carpeta.name}  ·  {prefix}{ruta.name}{vistas_str}  "
         )
 
     # ── public ──
