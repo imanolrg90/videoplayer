@@ -2395,6 +2395,7 @@ class _PhotoPanel(QFrame):
         self._solo_favoritos = False
         self._filtro_estado = 'todos'   # 'todos' | 'revisados' | 'sin_revisar'
         self._filtro_tipo = 'todos'      # 'todos' | 'fotos' | 'videos'
+        self._items_shown = 0            # items vistos en esta sesion
         self._view_started_at = None
         self._view_elapsed = 0.0
         self._ignore_end_of_media_until = 0.0
@@ -2711,6 +2712,7 @@ class _PhotoPanel(QFrame):
         self._pause_view_clock()
         ruta = self._current_ruta
         elapsed = max(1, int(round(self._view_elapsed)))
+        self._items_shown += 1
         if self._db:
             try:
                 self._db.registrar_visualizacion(str(ruta), elapsed)
@@ -3328,6 +3330,12 @@ class PhotoSlideshowWindow(QWidget):
         self._lbl_info.setStyleSheet("color:#555; font-size:9px;")
         bar_lay.addWidget(self._lbl_info, 1)
 
+        self._lbl_stats = QLabel("")
+        self._lbl_stats.setStyleSheet(
+            "color:#e0e0e0; font-size:11px; font-weight:600; padding:0 6px;"
+        )
+        bar_lay.addWidget(self._lbl_stats)
+
         btn_close = QPushButton("✕ Cerrar")
         btn_close.setStyleSheet(_btn_css.replace("color:#ddd", "color:#ff7070"))
         btn_close.clicked.connect(self.close)
@@ -3486,6 +3494,8 @@ class PhotoSlideshowWindow(QWidget):
     def _tick(self):
         for p in self._panels:
             p.avanzar_si_toca(self._segundos)
+        parts = [f"{p._carpeta.name} - {p._items_shown}" for p in self._panels]
+        self._lbl_stats.setText("   ·   ".join(parts))
 
     def _toggle_pause(self):
         if self._paused:
