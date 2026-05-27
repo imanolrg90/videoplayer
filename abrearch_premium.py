@@ -6486,6 +6486,8 @@ class VideoBrowserApp(QMainWindow):
     def _is_video_revisado(self, ruta: Path):
         if not ruta:
             return False
+        if ruta.name.lower().startswith("top "):
+            return True
         ext = ruta.suffix.lower()
         if ext in EXTENSIONES_IMAGEN:
             n = ruta.name.lower()
@@ -11426,7 +11428,7 @@ class VideoBrowserApp(QMainWindow):
         primera = datos['reproducciones'] == 0
         self.db.registrar_visualizacion(ruta_video_str, t_sesion)
         if not self._is_video_revisado(ruta_reproducida):
-            self._queue_rwd_startup_only(ruta_reproducida, "deferred_play_end")
+            self._rename_rwd(ruta_reproducida, queue_on_fail=True, defer_runtime_rename=False)
         ruta_final = str(self.video_elegido)
         nombre_final = self.video_elegido.name  # capturar antes de que _refresh_list lo anule
         stats = self.db.obtener_stats_video(ruta_final)
