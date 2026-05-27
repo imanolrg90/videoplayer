@@ -54,6 +54,40 @@ FOLDER_VIEWS_LOG_BASENAME = "folder_views"
 FOLDER_TREE_ICON_SIZE = 150
 PRIVACY_UNLOCK_PASSWORD = "MegaGengar"
 MAX_SUGGESTED_THUMBS_PER_FOLDER = 10
+BASURA_PATH = Path("D:/Basura")
+BASURA_LOG_PATH = Path(__file__).with_name("basura_log.json")
+
+
+def _load_basura_log() -> dict:
+    """Devuelve {basura_path_str: original_path_str}."""
+    try:
+        if BASURA_LOG_PATH.exists():
+            return json.loads(BASURA_LOG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def _save_basura_log(original: Path, destino: Path):
+    """Registra que 'destino' en basura proviene de 'original'."""
+    log = _load_basura_log()
+    log[str(destino).replace("\\", "/")] = str(original).replace("\\", "/")
+    try:
+        BASURA_LOG_PATH.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _remove_basura_log_entry(basura_path: Path):
+    """Elimina la entrada del log cuando el archivo sale de la basura."""
+    log = _load_basura_log()
+    key = str(basura_path).replace("\\", "/")
+    if key in log:
+        del log[key]
+        try:
+            BASURA_LOG_PATH.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
 
 def _random_frame_indices(total_frames, count, rng=None):
@@ -2820,6 +2854,7 @@ class _PhotoPanel(QFrame):
                         destino = basura / f"{stem}_{c}{suffix}"
                         c += 1
                 ruta.rename(destino)
+                _save_basura_log(ruta, destino)
                 if self._db:
                     try:
                         self._db.renombrar_ruta(str(ruta), str(destino))
@@ -3301,6 +3336,260 @@ class _PhotoPanel(QFrame):
             pass
 
 
+class _BasuraDialog(QDialog):
+    """Diálogo para recuperar o eliminar definitivamente los archivos en D:/Basura."""
+
+    _CSS = (
+        "QDialog { background:#1a1a2e; }"
+        "QLabel { color:#e0e0e0; }"
+        "QTableWidget { background:#111; color:#ddd; gridline-color:#333; "
+        "  border:none; font-size:11px; }"
+        "QTableWidget::item { padding:4px 6px; }"
+        "QTableWidget::item:selected { background:#2a4a8a; color:#fff; }"
+        "QHeaderView::section { background:#222; color:#aaa; border:none; "
+        "  padding:4px; font-size:10px; }"
+        "QPushButton { background:#2a2a3e; color:#ddd; border:1px solid #444; "
+        "  border-radius:5px; padding:4px 14px; font-size:11px; }"
+        "QPushButton:hover { background:#3a3a5e; border-color:#888; }"
+        "QPushButton#rec { background:#1e4a1e; color:#9fdf9f; border-color:#2a6a2a; }"
+        "QPushButton#rec:hover { background:#2a6a2a; }"
+        "QPushButton#del { background:#4a1e1e; color:#df9f9f; border-color:#6a2a2a; }"
+        "QPushButton#del:hover { background:#6a2a2a; }"
+        "QPushButton#recAll { background:#1a3a1a; color:#7fdf7f; border-color:#2a5a2a; "
+        "  padding:6px 20px; font-weight:bold; }"
+        "QPushButton#recAll:hover { background:#2a5a2a; }"
+        "QPushButton#delAll { background:#3a1a1a; color:#df7f7f; border-color:#5a2a2a; "
+        "  padding:6px 20px; font-weight:bold; }"
+        "QPushButton#delAll:hover { background:#5a2a2a; }"
+    )
+
+    def __init__(self, db=None, parent=None):
+        super().__init__(parent)
+        self._db = db
+        self.setWindowTitle("🗑 Recuperador de Basura")
+        self.setMinimumSize(900, 520)
+        self.setStyleSheet(self._CSS)
+        self._build_ui()
+        self._refresh()
+
+    def _build_ui(self):
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+
+        # Header
+        hdr = QHBoxLayout()
+        lbl = QLabel("Archivos en D:/Basura")
+        lbl.setStyleSheet("font-size:14px; font-weight:bold; color:#b0c8ff;")
+        hdr.addWidget(lbl)
+        hdr.addStretch()
+        btn_refresh = QPushButton("🔄 Actualizar")
+        btn_refresh.clicked.connect(self._refresh)
+        hdr.addWidget(btn_refresh)
+        lay.addLayout(hdr)
+
+        # Table
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(["Nombre", "Carpeta origen", "Tipo", "Tamaño", "Acciones"])
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self._table.setColumnWidth(4, 180)
+        self._table.verticalHeader().setVisible(False)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setAlternatingRowColors(True)
+        self._table.setStyleSheet(self._CSS + "QTableWidget { alternate-background-color:#151522; }")
+        lay.addWidget(self._table, 1)
+
+        # Bottom buttons
+        bot = QHBoxLayout()
+        self._lbl_count = QLabel("")
+        self._lbl_count.setStyleSheet("color:#888; font-size:10px;")
+        bot.addWidget(self._lbl_count)
+        bot.addStretch()
+        btn_rec_all = QPushButton("♻ Recuperar todo")
+        btn_rec_all.setObjectName("recAll")
+        btn_rec_all.clicked.connect(self._recover_all)
+        bot.addWidget(btn_rec_all)
+        btn_del_all = QPushButton("💣 Vaciar basura")
+        btn_del_all.setObjectName("delAll")
+        btn_del_all.clicked.connect(self._delete_all)
+        bot.addWidget(btn_del_all)
+        btn_close = QPushButton("Cerrar")
+        btn_close.clicked.connect(self.accept)
+        bot.addWidget(btn_close)
+        lay.addLayout(bot)
+
+    def _refresh(self):
+        self._table.setRowCount(0)
+        if not BASURA_PATH.exists():
+            self._lbl_count.setText("D:/Basura no existe")
+            return
+        log = _load_basura_log()
+        exts = EXTENSIONES_VIDEO | EXTENSIONES_IMAGEN
+        files = sorted(
+            [f for f in BASURA_PATH.iterdir() if f.is_file() and f.suffix.lower() in exts],
+            key=lambda p: p.stat().st_mtime if p.exists() else 0,
+            reverse=True,
+        )
+        self._table.setRowCount(len(files))
+        for row, f in enumerate(files):
+            key = str(f).replace("\\", "/")
+            original = log.get(key, "")
+            tipo = "🎬 Vídeo" if f.suffix.lower() in EXTENSIONES_VIDEO else "🖼 Foto"
+            try:
+                size_mb = f.stat().st_size / (1024 * 1024)
+                size_str = f"{size_mb:.1f} MB"
+            except OSError:
+                size_str = "—"
+            origen = str(Path(original).parent) if original else "Desconocido"
+
+            self._table.setItem(row, 0, QTableWidgetItem(f.name))
+            self._table.setItem(row, 1, QTableWidgetItem(origen))
+            self._table.setItem(row, 2, QTableWidgetItem(tipo))
+            self._table.setItem(row, 3, QTableWidgetItem(size_str))
+
+            # Action buttons cell
+            cell_w = QWidget()
+            cell_lay = QHBoxLayout(cell_w)
+            cell_lay.setContentsMargins(4, 2, 4, 2)
+            cell_lay.setSpacing(4)
+            btn_rec = QPushButton("♻ Recuperar")
+            btn_rec.setObjectName("rec")
+            btn_rec.setFixedHeight(24)
+            btn_del = QPushButton("🗑 Borrar")
+            btn_del.setObjectName("del")
+            btn_del.setFixedHeight(24)
+            btn_rec.clicked.connect(lambda _, fp=f, op=original: self._recover_file(fp, op))
+            btn_del.clicked.connect(lambda _, fp=f: self._delete_file(fp))
+            cell_lay.addWidget(btn_rec)
+            cell_lay.addWidget(btn_del)
+            self._table.setCellWidget(row, 4, cell_w)
+            self._table.setRowHeight(row, 32)
+
+        self._lbl_count.setText(f"{len(files)} archivo{'s' if len(files) != 1 else ''} en basura")
+
+    def _recover_file(self, basura_path: Path, original_str: str):
+        if not basura_path.exists():
+            self._refresh()
+            return
+        if not original_str:
+            # No se conoce origen: pedir carpeta al usuario
+            folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta destino", "")
+            if not folder:
+                return
+            destino = Path(folder) / basura_path.name
+        else:
+            destino = Path(original_str)
+        # Evitar colisión
+        if destino.exists():
+            stem, suffix = destino.stem, destino.suffix
+            c = 1
+            while destino.exists():
+                destino = destino.with_name(f"{stem}_{c}{suffix}")
+                c += 1
+        try:
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            basura_path.rename(destino)
+            if self._db:
+                try:
+                    self._db.renombrar_ruta(str(basura_path), str(destino))
+                except Exception:
+                    pass
+            _remove_basura_log_entry(basura_path)
+        except OSError as e:
+            QMessageBox.warning(self, "Error al recuperar", str(e))
+        self._refresh()
+
+    def _delete_file(self, basura_path: Path):
+        box = QMessageBox(self)
+        box.setStyleSheet(
+            "QMessageBox { background:#1b1f2a; }"
+            "QMessageBox QLabel { color:#e8eeff; }"
+            "QMessageBox QPushButton { background:#2a3c6e; color:#fff; border:1px solid #3a4f86; "
+            "border-radius:6px; padding:6px 16px; }"
+        )
+        box.setWindowTitle("Borrar definitivamente")
+        box.setText(f"¿Eliminar permanentemente?\n\n{basura_path.name}")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            basura_path.unlink(missing_ok=True)
+            _remove_basura_log_entry(basura_path)
+        except OSError as e:
+            QMessageBox.warning(self, "Error al borrar", str(e))
+        self._refresh()
+
+    def _recover_all(self):
+        if not BASURA_PATH.exists():
+            return
+        log = _load_basura_log()
+        exts = EXTENSIONES_VIDEO | EXTENSIONES_IMAGEN
+        files = [f for f in BASURA_PATH.iterdir() if f.is_file() and f.suffix.lower() in exts]
+        if not files:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Recuperar todo")
+        box.setText(f"¿Recuperar {len(files)} archivo(s) a su carpeta de origen?")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        errors = []
+        for f in files:
+            key = str(f).replace("\\", "/")
+            original_str = log.get(key, "")
+            if not original_str:
+                continue  # sin origen conocido: ignorar en el "recuperar todo"
+            destino = Path(original_str)
+            if destino.exists():
+                stem, suffix = destino.stem, destino.suffix
+                c = 1
+                while destino.exists():
+                    destino = destino.with_name(f"{stem}_{c}{suffix}")
+                    c += 1
+            try:
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                f.rename(destino)
+                if self._db:
+                    try:
+                        self._db.renombrar_ruta(str(f), str(destino))
+                    except Exception:
+                        pass
+                _remove_basura_log_entry(f)
+            except OSError as e:
+                errors.append(f"{f.name}: {e}")
+        if errors:
+            QMessageBox.warning(self, "Errores al recuperar", "\n".join(errors[:10]))
+        self._refresh()
+
+    def _delete_all(self):
+        if not BASURA_PATH.exists():
+            return
+        exts = EXTENSIONES_VIDEO | EXTENSIONES_IMAGEN
+        files = [f for f in BASURA_PATH.iterdir() if f.is_file() and f.suffix.lower() in exts]
+        if not files:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Vaciar basura")
+        box.setText(f"¿Eliminar PERMANENTEMENTE {len(files)} archivo(s)?\n\nEsta acción no se puede deshacer.")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        for f in files:
+            try:
+                f.unlink(missing_ok=True)
+                _remove_basura_log_entry(f)
+            except OSError:
+                pass
+        self._refresh()
+
+
 class PhotoSlideshowWindow(QWidget):
     """Ventana con N paneles en grid que muestran fotos/vídeos rotando cada N segundos.
 
@@ -3435,6 +3724,11 @@ class PhotoSlideshowWindow(QWidget):
         self._btn_tipo.setStyleSheet(_btn_css)
         self._btn_tipo.clicked.connect(self._on_tipo_clicked)
         bar_lay.addWidget(self._btn_tipo)
+
+        btn_basura = QPushButton("🗑 Basura")
+        btn_basura.setStyleSheet(_btn_css)
+        btn_basura.clicked.connect(self._open_basura_dialog)
+        bar_lay.addWidget(btn_basura)
 
         self._lbl_info = QLabel(
             f"{len(self._carpetas)} carpeta{'s' if len(self._carpetas) != 1 else ''}  ·  "
@@ -3647,6 +3941,10 @@ class PhotoSlideshowWindow(QWidget):
         self._btn_estado.setText(labels.get(estado, "☑ Estado"))
         for p in self._panels:
             p.set_filtro_estado(estado)
+
+    def _open_basura_dialog(self):
+        dlg = _BasuraDialog(db=self._db, parent=self)
+        dlg.exec()
 
     def _on_tipo_clicked(self):
         menu = QMenu(self)
