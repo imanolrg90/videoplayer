@@ -7251,7 +7251,7 @@ class VideoBrowserApp(QMainWindow):
             lay.setSpacing(8)
 
             # ── Part 1: Cumulative totals across all log files ──
-            lbl_totales = QLabel("Minutos totales por carpeta (todos los días):")
+            lbl_totales = QLabel("Items vistos por carpeta (todos los días):")
             lbl_totales.setObjectName("count")
             lay.addWidget(lbl_totales)
 
@@ -7315,32 +7315,56 @@ class VideoBrowserApp(QMainWindow):
                     return "\n".join(f"{carpeta} - {int(secs)}s" for carpeta, secs in ordered)
                 return "\n".join(f"{carpeta} - {_secs_to_points(secs)}" for carpeta, secs in ordered)
 
+            def _parse_log_lines_to_vistas(text):
+                import re as _re
+                totals = {}
+                for raw in text.splitlines():
+                    line = raw.strip()
+                    if not line or " - " not in line:
+                        continue
+                    carpeta = line.split(" - ", 1)[0].strip()
+                    if not carpeta:
+                        continue
+                    m_v = _re.search(r"(\d+)\s+items?\s+vistos?", line, _re.IGNORECASE)
+                    if m_v:
+                        totals[carpeta] = totals.get(carpeta, 0) + int(m_v.group(1))
+                return totals
+
+            def _format_vistas_sorted_lines(totals):
+                if not totals:
+                    return "(sin datos)"
+                ordered = sorted(
+                    totals.items(),
+                    key=lambda kv: (-kv[1], str(kv[0]).lower())
+                )
+                return "\n".join(f"{carpeta} - {v} items vistos" for carpeta, v in ordered)
+
             def _build_totales():
-                # Si existe override, ese acumulado manda sobre el cálculo por archivos diarios.
                 if override_totals_path.exists():
                     try:
-                        override_totals = _parse_log_lines_to_secs(
+                        ov = _parse_log_lines_to_vistas(
                             override_totals_path.read_text(encoding="utf-8", errors="replace")
                         )
-                        return _format_secs_sorted_lines(override_totals, as_seconds=True)
+                        if ov:
+                            return _format_vistas_sorted_lines(ov)
                     except Exception:
                         pass
-                totals = {}  # carpeta -> total_seconds
+                totals = {}
                 for p in log_files:
                     try:
-                        file_totals = _parse_log_lines_to_secs(
+                        fv = _parse_log_lines_to_vistas(
                             p.read_text(encoding="utf-8", errors="replace")
                         )
-                        for carpeta, secs in file_totals.items():
-                            totals[carpeta] = totals.get(carpeta, 0) + secs
+                        for carpeta, v in fv.items():
+                            totals[carpeta] = totals.get(carpeta, 0) + v
                     except Exception:
                         pass
-                return _format_secs_sorted_lines(totals, as_seconds=True)
+                return _format_vistas_sorted_lines(totals)
 
             txt_totales.setPlainText(_build_totales())
 
             # ── Part 2: Current daily log (editable) ──
-            lbl_diario = QLabel("Log del día (minutos, >30 s):")
+            lbl_diario = QLabel("Log del día (items vistos):")
             lbl_diario.setObjectName("count")
             lay.addWidget(lbl_diario)
 
@@ -7382,8 +7406,8 @@ class VideoBrowserApp(QMainWindow):
                     status.setText("Archivo no encontrado")
                     return
                 try:
-                    totals = _parse_log_lines_to_secs(p.read_text(encoding="utf-8", errors="replace"))
-                    editor.setPlainText(_format_secs_sorted_lines(totals, as_seconds=False))
+                    vistas = _parse_log_lines_to_vistas(p.read_text(encoding="utf-8", errors="replace"))
+                    editor.setPlainText(_format_vistas_sorted_lines(vistas))
                     status.setText(f"Cargado: {p.name}")
                 except Exception as ex:
                     status.setText(f"Error al leer: {ex}")
@@ -7393,10 +7417,9 @@ class VideoBrowserApp(QMainWindow):
                 if not p:
                     return
                 try:
-                    totals = _parse_log_lines_to_secs(editor.toPlainText())
-                    # Guarda siempre ordenado por puntos descendentes.
-                    p.write_text(_format_secs_sorted_lines(totals, as_seconds=False), encoding="utf-8")
-                    editor.setPlainText(_format_secs_sorted_lines(totals, as_seconds=False))
+                    vistas = _parse_log_lines_to_vistas(editor.toPlainText())
+                    p.write_text(_format_vistas_sorted_lines(vistas), encoding="utf-8")
+                    editor.setPlainText(_format_vistas_sorted_lines(vistas))
                     status.setText(f"Guardado: {p.name}")
                     txt_totales.setPlainText(_build_totales())
                 except Exception as ex:
@@ -7404,7 +7427,7 @@ class VideoBrowserApp(QMainWindow):
 
             def _delete_total_folder():
                 try:
-                    totals = _parse_log_lines_to_secs(txt_totales.toPlainText())
+                    totals = _parse_log_lines_to_vistas(txt_totales.toPlainText())
                     carpetas = sorted(totals.keys(), key=lambda s: s.lower())
                     if not carpetas:
                         QMessageBox.information(self, "LOG", "No hay carpetas acumuladas para borrar.")
@@ -7423,16 +7446,13 @@ class VideoBrowserApp(QMainWindow):
                     target_files = [override_totals_path] if override_totals_path.exists() else list(log_files)
                     for p in target_files:
                         try:
-                            file_totals = _parse_log_lines_to_secs(
+                            fv = _parse_log_lines_to_vistas(
                                 p.read_text(encoding="utf-8", errors="replace")
                             )
-                            if carpeta not in file_totals:
+                            if carpeta not in fv:
                                 continue
-                            file_totals.pop(carpeta, None)
-                            p.write_text(
-                                _format_secs_sorted_lines(file_totals, as_seconds=(p == override_totals_path)),
-                                encoding="utf-8",
-                            )
+                            fv.pop(carpeta, None)
+                            p.write_text(_format_vistas_sorted_lines(fv), encoding="utf-8")
                             borradas += 1
                         except Exception:
                             continue
@@ -7444,9 +7464,9 @@ class VideoBrowserApp(QMainWindow):
 
             def _save_totales_override():
                 try:
-                    totals = _parse_log_lines_to_secs(txt_totales.toPlainText())
+                    vistas = _parse_log_lines_to_vistas(txt_totales.toPlainText())
                     override_totals_path.write_text(
-                        _format_secs_sorted_lines(totals, as_seconds=True),
+                        _format_vistas_sorted_lines(vistas),
                         encoding="utf-8",
                     )
                     txt_totales.setPlainText(_build_totales())
