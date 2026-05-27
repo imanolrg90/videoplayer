@@ -2932,8 +2932,12 @@ class _PhotoPanel(QFrame):
         total = len(self._items)
         total_str = f"  [{total}]" if total else ""
         pct_str = f"  Rev:{self._pct_revisados}%  ⭐{self._pct_favoritos}%"
+        try:
+            rel_path = ruta.relative_to(self._carpeta)
+        except ValueError:
+            rel_path = Path(ruta.name)
         self._caption.setText(
-            f"  {top_mark}{self._carpeta.name}{total_str}{pct_str}  ·  {prefix}{ruta.name}{vistas_str}  "
+            f"  {top_mark}{self._carpeta.name}{total_str}{pct_str}  ·  {prefix}{rel_path}{vistas_str}  "
         )
 
     # ── public ──
