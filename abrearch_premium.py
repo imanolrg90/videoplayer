@@ -2886,8 +2886,10 @@ class _PhotoPanel(QFrame):
         top_mark = "⭐ " if self._is_top(ruta) else ""
         vistas = self._get_reproducciones(ruta)
         vistas_str = f"  👁 {vistas}" if vistas else ""
+        total = len(self._items)
+        total_str = f"  [{total}]" if total else ""
         self._caption.setText(
-            f"  {top_mark}{self._carpeta.name}  ·  {prefix}{ruta.name}{vistas_str}  "
+            f"  {top_mark}{self._carpeta.name}{total_str}  ·  {prefix}{ruta.name}{vistas_str}  "
         )
 
     # ── public ──
