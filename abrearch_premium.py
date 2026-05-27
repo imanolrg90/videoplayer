@@ -7314,7 +7314,7 @@ class VideoBrowserApp(QMainWindow):
                 btn_borrar_sesion.clicked.connect(_borrar_sesion_fotos)
 
             # ── Part 1: Cumulative totals across all log files ──
-            lbl_totales = QLabel("Items vistos por carpeta (todos los días):")
+            lbl_totales = QLabel("Totales acumulados:")
             lbl_totales.setObjectName("count")
             lay.addWidget(lbl_totales)
 
@@ -7388,9 +7388,17 @@ class VideoBrowserApp(QMainWindow):
                     carpeta = line.split(" - ", 1)[0].strip()
                     if not carpeta:
                         continue
+                    # Format: "Carpeta - N items vistos" (old) or "Carpeta - N" (new)
                     m_v = _re.search(r"(\d+)\s+items?\s+vistos?", line, _re.IGNORECASE)
                     if m_v:
                         totals[carpeta] = totals.get(carpeta, 0) + int(m_v.group(1))
+                        continue
+                    # Plain format: last token after " - " is a bare number
+                    parts = line.rsplit(" - ", 1)
+                    if len(parts) == 2:
+                        m_n = _re.fullmatch(r"\d+", parts[1].strip())
+                        if m_n:
+                            totals[carpeta] = totals.get(carpeta, 0) + int(m_n.group())
                 return totals
 
             def _format_vistas_sorted_lines(totals):
@@ -7400,7 +7408,7 @@ class VideoBrowserApp(QMainWindow):
                     totals.items(),
                     key=lambda kv: (-kv[1], str(kv[0]).lower())
                 )
-                return "\n".join(f"{carpeta} - {v} items vistos" for carpeta, v in ordered)
+                return "\n".join(f"{carpeta} - {v}" for carpeta, v in ordered)
 
             def _build_totales():
                 if override_totals_path.exists():
@@ -7427,7 +7435,7 @@ class VideoBrowserApp(QMainWindow):
             txt_totales.setPlainText(_build_totales())
 
             # ── Part 2: Current daily log (editable) ──
-            lbl_diario = QLabel("Log del día (items vistos):")
+            lbl_diario = QLabel("Log del día:")
             lbl_diario.setObjectName("count")
             lay.addWidget(lbl_diario)
 
