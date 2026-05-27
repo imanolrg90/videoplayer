@@ -2939,8 +2939,13 @@ class _PhotoPanel(QFrame):
         top_mark = "⭐ " if self._is_top(ruta) else ""
         vistas = self._get_reproducciones(ruta)
         vistas_str = f"  👁 {vistas}" if vistas else ""
-        total = len(self._items)
-        total_str = f"  [{total}]" if total else ""
+        visibles = self._items_visibles()
+        n_visibles = len(visibles)
+        try:
+            pos = visibles.index(ruta) + 1
+        except ValueError:
+            pos = 0
+        total_str = f"  [{pos}/{n_visibles}]" if n_visibles else ""
         pct_str = f"  Rev:{self._pct_revisados}%  ⭐{self._pct_favoritos}%"
         try:
             rel_path = ruta.relative_to(self._carpeta)
