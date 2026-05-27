@@ -2576,15 +2576,8 @@ class _PhotoPanel(QFrame):
         ascending = (self._orden == 'menos')
         counts: dict = {}
         try:
-            cursor = self._db.conn.cursor()
             for ruta in self._items:
-                ruta_str = str(ruta).replace("\\", "/")
-                cursor.execute(
-                    "SELECT reproducciones FROM video_stats WHERE ruta = ?",
-                    (ruta_str,)
-                )
-                row = cursor.fetchone()
-                counts[ruta] = row['reproducciones'] if row else 0
+                counts[ruta] = self._db.get_reproducciones(ruta)
         except Exception:
             return
         self._items.sort(key=lambda r: counts.get(r, 0), reverse=not ascending)
@@ -2716,7 +2709,11 @@ class _PhotoPanel(QFrame):
                 self._log_callback(str(ruta.parent), elapsed)
             except Exception:
                 pass
-        nueva = self._mark_as_viewed(ruta)
+        nueva = self._current_ruta
+        try:
+            nueva = self._mark_as_viewed(ruta)
+        except Exception:
+            pass
         self._current_ruta = nueva
         self._view_elapsed = 0.0
         self._view_started_at = None
@@ -2835,14 +2832,7 @@ class _PhotoPanel(QFrame):
     def _get_reproducciones(self, ruta: Path) -> int:
         if not self._db:
             return 0
-        try:
-            cursor = self._db.conn.cursor()
-            ruta_str = str(ruta).replace("\\", "/")
-            cursor.execute("SELECT reproducciones FROM video_stats WHERE ruta = ?", (ruta_str,))
-            row = cursor.fetchone()
-            return row['reproducciones'] if row else 0
-        except Exception:
-            return 0
+        return self._db.get_reproducciones(ruta)
 
     def _set_caption(self, ruta: Path):
         prefix = "🎬 " if ruta.suffix.lower() in EXTENSIONES_VIDEO else ""

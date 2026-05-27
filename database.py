@@ -642,6 +642,21 @@ class VideoDatabase:
         cursor.execute("SELECT reproducciones FROM video_stats WHERE ruta = ?", (ruta_str,))
         resultado = cursor.fetchone()
         return resultado['reproducciones'] if resultado else 1
+
+    def get_reproducciones(self, ruta):
+        """Devuelve el numero de reproducciones de un archivo (0 si no existe)."""
+        ruta_str = str(ruta).replace("\\", "/")
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "SELECT reproducciones FROM video_stats WHERE ruta = ?",
+                (ruta_str,)
+            )
+            row = cursor.fetchone()
+            cursor.close()
+            return row['reproducciones'] if row else 0
+        except Exception:
+            return 0
     
     def marcar_favorito(self, ruta, es_favorito):
         """Marca o desmarca un video como favorito."""
