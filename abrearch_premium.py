@@ -2731,7 +2731,33 @@ class _PhotoPanel(QFrame):
                 self._toggle_panel_pause()
                 event.accept()
                 return True
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
+                self._borrar_sin_confirmar()
+                event.accept()
+                return True
         return super().eventFilter(obj, event)
+
+    def _borrar_sin_confirmar(self):
+        """Elimina el archivo actual inmediatamente sin pedir confirmacion."""
+        if not self._current_ruta or not self._current_ruta.exists():
+            return
+        try:
+            self._finalize_current_view()
+            ruta = self._current_ruta
+            if ruta is None:
+                return
+            self._release_video_file_handle()
+            if ruta.exists():
+                ruta.unlink()
+            if ruta in self._items:
+                self._items.remove(ruta)
+            self._current_ruta = None
+            paused_backup = self._panel_paused
+            self._panel_paused = False
+            self.avanzar()
+            self._panel_paused = paused_backup
+        except OSError:
+            pass
 
     def _on_media_status_changed(self, status):
         # Videos do not obey the photo interval; advance only when they end.
@@ -7483,10 +7509,14 @@ class VideoBrowserApp(QMainWindow):
                     if not line or line == "Carpetas -" or " - " not in line:
                         continue
                     carpeta, resumen = line.split(" - ", 1)
-                    # Format: <carpeta> - Xs (seconds) or legacy <carpeta> - N (minutes)
+                    # Formats:
+                    #   new: <carpeta> - Xs - N items vistos
+                    #   old: <carpeta> - Xs
+                    #   legacy: <carpeta> - N  (minutes)
                     resumen_s = resumen.strip()
-                    m_secs = re.search(r"^(\d+)s$", resumen_s)
+                    m_secs = re.search(r"^(\d+)s", resumen_s)
                     m_mins = re.search(r"^(\d+)$", resumen_s)
+                    m_vistas = re.search(r"(\d+) items vistos", resumen_s)
                     if m_secs:
                         score_secs = int(m_secs.group(1))
                     elif m_mins:
@@ -7497,6 +7527,8 @@ class VideoBrowserApp(QMainWindow):
                     if not bucket:
                         continue
                     self._daily_folder_stats[bucket]["segundos"] += score_secs
+                    if m_vistas:
+                        self._daily_folder_stats[bucket]["vistas"] += int(m_vistas.group(1))
         except Exception as e:
             LOGGER.warning("No se pudo leer log diario de carpetas: %s", e)
 
