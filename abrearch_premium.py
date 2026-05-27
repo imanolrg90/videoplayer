@@ -2709,6 +2709,7 @@ class _PhotoPanel(QFrame):
                 nueva = ruta.with_name(self._photo_build_name(core, ruta.suffix, is_top, True))
                 return self._rename_path_and_sync_db(ruta, nueva)
             if self._is_video(ruta):
+                self._release_video_file_handle()
                 base = ruta.stem
                 c = 0
                 nueva = ruta.with_name(f"{base}_rwd{ruta.suffix}")
