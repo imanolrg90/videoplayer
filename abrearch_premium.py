@@ -2405,6 +2405,7 @@ class _PhotoPanel(QFrame):
         # ── content stack ──
         self._stack = QStackedWidget()
 
+        self._video_widget = None  # pre-declare so eventFilter is safe during installEventFilter
         self._img_lbl = QLabel()
         self._img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._img_lbl.setStyleSheet("background:#111; color:#666;")
