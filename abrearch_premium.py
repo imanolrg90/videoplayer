@@ -2693,6 +2693,13 @@ class _PhotoPanel(QFrame):
 
     def eventFilter(self, obj, event):
         if obj in (self._img_lbl, self._video_widget):
+            if event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+                # Double-click → toggle favorite.
+                # The preceding MouseButtonPress already toggled pause; undo that.
+                self._toggle_panel_pause()
+                self._toggle_favorito()
+                event.accept()
+                return True
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 self._toggle_panel_pause()
                 event.accept()
