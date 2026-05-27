@@ -7772,7 +7772,7 @@ class VideoBrowserApp(QMainWindow):
                 txt_splits.setStyleSheet(
                     "QPlainTextEdit { background:#141414; color:#FFD700; font-family:Consolas,monospace; font-size:12px; font-weight:600; }"
                 )
-                lines = [f"{p._carpeta.name} - {p._items_shown}" for p in foto_win._panels]
+                lines = [f"{p._carpetas[0].name} - {p._items_shown}" for p in foto_win._panels]
                 txt_splits.setPlainText("\n".join(lines))
                 lay.addWidget(txt_splits)
 
@@ -7780,7 +7780,7 @@ class VideoBrowserApp(QMainWindow):
                     for p in foto_win._panels:
                         p._items_shown = 0
                     txt_splits.setPlainText(
-                        "\n".join(f"{p._carpeta.name} - 0" for p in foto_win._panels)
+                        "\n".join(f"{p._carpetas[0].name} - 0" for p in foto_win._panels)
                     )
 
                 btn_borrar_sesion.clicked.connect(_borrar_sesion_fotos)
