@@ -2738,7 +2738,7 @@ class _PhotoPanel(QFrame):
         return super().eventFilter(obj, event)
 
     def _borrar_sin_confirmar(self):
-        """Elimina el archivo actual inmediatamente sin pedir confirmacion."""
+        """Mueve el archivo actual a D:/Basura sin pedir confirmacion."""
         if not self._current_ruta or not self._current_ruta.exists():
             return
         try:
@@ -2748,7 +2748,23 @@ class _PhotoPanel(QFrame):
                 return
             self._release_video_file_handle()
             if ruta.exists():
-                ruta.unlink()
+                basura = Path("D:/Basura")
+                basura.mkdir(parents=True, exist_ok=True)
+                destino = basura / ruta.name
+                # Evitar colisiones de nombre
+                if destino.exists():
+                    stem = ruta.stem
+                    suffix = ruta.suffix
+                    c = 1
+                    while destino.exists():
+                        destino = basura / f"{stem}_{c}{suffix}"
+                        c += 1
+                ruta.rename(destino)
+                if self._db:
+                    try:
+                        self._db.renombrar_ruta(str(ruta), str(destino))
+                    except Exception:
+                        pass
             if ruta in self._items:
                 self._items.remove(ruta)
             self._current_ruta = None
