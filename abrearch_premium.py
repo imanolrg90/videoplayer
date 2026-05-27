@@ -2380,7 +2380,7 @@ class _PhotoPanel(QFrame):
 
     def __init__(self, carpeta: Path, db=None, photo_seconds=5, log_callback=None, parent=None):
         super().__init__(parent)
-        self._carpeta = carpeta
+        self._carpetas: list = [carpeta]  # can hold multiple folders
         self._db = db
         _PhotoPanel._panel_registry[id(self)] = self
         self.setAcceptDrops(True)
@@ -2439,7 +2439,7 @@ class _PhotoPanel(QFrame):
         _lay.addWidget(self._stack, 1)
 
         # ── caption ──
-        self._caption = QLabel(carpeta.name)
+        self._caption = QLabel(carpeta.name)  # updated by _set_caption
         self._caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._caption.setStyleSheet(
             "background:rgba(0,0,0,210); color:#e8e8e8; font-size:12px; font-weight:600; padding:4px 10px;"
@@ -2562,14 +2562,16 @@ class _PhotoPanel(QFrame):
 
     def _load_items(self):
         exts = EXTENSIONES_IMAGEN | EXTENSIONES_VIDEO
-        try:
-            self._items = sorted(
-                [f for f in self._carpeta.rglob("*")
-                 if f.is_file() and f.suffix.lower() in exts],
-                key=lambda p: p.name.lower(),
-            )
-        except (PermissionError, OSError):
-            self._items = []
+        collected = []
+        for carpeta in self._carpetas:
+            try:
+                collected.extend(
+                    f for f in carpeta.rglob("*")
+                    if f.is_file() and f.suffix.lower() in exts
+                )
+            except (PermissionError, OSError):
+                pass
+        self._items = sorted(collected, key=lambda p: p.name.lower())
         total = len(self._items)
         if total:
             revisados = sum(1 for it in self._items if self._is_viewed(it))
@@ -2947,12 +2949,16 @@ class _PhotoPanel(QFrame):
             pos = 0
         total_str = f"  [{pos}/{n_visibles}]" if n_visibles else ""
         pct_str = f"  Rev:{self._pct_revisados}%  ⭐{self._pct_favoritos}%"
-        try:
-            rel_path = ruta.relative_to(self._carpeta)
-        except ValueError:
-            rel_path = Path(ruta.name)
+        folder_name = " + ".join(c.name for c in self._carpetas)
+        rel_path = Path(ruta.name)
+        for c in self._carpetas:
+            try:
+                rel_path = ruta.relative_to(c)
+                break
+            except ValueError:
+                pass
         self._caption.setText(
-            f"  {top_mark}{self._carpeta.name}{total_str}{pct_str}  ·  {prefix}{rel_path}{vistas_str}  "
+            f"  {top_mark}{folder_name}{total_str}{pct_str}  ·  {prefix}{rel_path}{vistas_str}  "
         )
 
     # ── public ──
@@ -2966,10 +2972,11 @@ class _PhotoPanel(QFrame):
         visibles = self._items_visibles()
         if not visibles:
             self._stack.setCurrentIndex(0)
+            folder_label = " + ".join(c.name for c in self._carpetas)
             if self._solo_favoritos:
-                self._img_lbl.setText(f"⭐  Sin favoritos\n{self._carpeta.name}")
+                self._img_lbl.setText(f"⭐  Sin favoritos\n{folder_label}")
             else:
-                self._img_lbl.setText(f"📂  Sin contenido\n{self._carpeta.name}")
+                self._img_lbl.setText(f"📂  Sin contenido\n{folder_label}")
             self._current_ruta = None
             self._view_elapsed = 0.0
             self._view_started_at = None
@@ -3037,8 +3044,51 @@ class _PhotoPanel(QFrame):
         self.avanzar()
 
     def _on_change_folder(self):
-        if callable(self._change_folder_callback):
-            self._change_folder_callback(self)
+        _MENU_CSS = (
+            "QMenu { background:#2a2a2a; color:#fff; border:1px solid #555; }"
+            "QMenu::item:selected { background:#3a6ec0; color:#fff; }"
+            "QMenu::item:disabled { color:#666; }"
+        )
+        menu = QMenu(self)
+        menu.setStyleSheet(_MENU_CSS)
+        act_change = menu.addAction("📁 Cambiar carpeta")
+        act_add = menu.addAction("➕ Añadir carpeta")
+        remove_acts = []
+        if len(self._carpetas) > 1:
+            menu.addSeparator()
+            for c in list(self._carpetas):
+                act = menu.addAction(f"✖ Quitar: {c.name}")
+                remove_acts.append((act, c))
+        chosen = menu.exec(QCursor.pos())
+        if chosen is None:
+            return
+        if chosen is act_change:
+            if callable(self._change_folder_callback):
+                self._change_folder_callback(self)
+        elif chosen is act_add:
+            start = str(self._carpetas[0]) if self._carpetas else ""
+            folder = QFileDialog.getExistingDirectory(self, "Añadir carpeta al split", start)
+            if folder:
+                p = Path(folder)
+                if p not in self._carpetas:
+                    self._carpetas.append(p)
+                    self._items = []
+                    self._idx = 0
+                    self._current_ruta = None
+                    self._current_pm = None
+                    self._load_items()
+                    self.avanzar()
+        else:
+            for act, c in remove_acts:
+                if chosen is act and len(self._carpetas) > 1:
+                    self._carpetas.remove(c)
+                    self._items = []
+                    self._idx = 0
+                    self._current_ruta = None
+                    self._current_pm = None
+                    self._load_items()
+                    self.avanzar()
+                    break
 
     def _on_remove_split(self):
         if callable(self._remove_split_callback):
@@ -3532,12 +3582,12 @@ class PhotoSlideshowWindow(QWidget):
         self._rebuild_grid()
 
     def _change_panel_folder(self, panel):
-        start_dir = str(panel._carpeta) if panel._carpeta and panel._carpeta.exists() else ""
+        first = panel._carpetas[0] if panel._carpetas else None
+        start_dir = str(first) if first and first.exists() else ""
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar nueva carpeta", start_dir)
         if not folder:
             return
-        panel._carpeta = Path(folder)
-        panel._caption.setText(panel._carpeta.name)
+        panel._carpetas = [Path(folder)]
         panel._items = []
         panel._idx = 0
         panel._current_ruta = None
