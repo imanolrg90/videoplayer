@@ -2628,6 +2628,8 @@ class _PhotoPanel(QFrame):
         return items
 
     def _is_viewed(self, ruta: Path):
+        if self._is_top(ruta):
+            return True
         if self._is_image(ruta):
             return ruta.name.lower().startswith("rwd ") or ruta.name.lower().startswith("top rwd ")
         return ruta.stem.lower().endswith("_rwd")
