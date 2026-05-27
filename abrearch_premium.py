@@ -3337,45 +3337,48 @@ class _PhotoPanel(QFrame):
 
 
 class _BasuraDialog(QDialog):
-    """Diálogo para recuperar o eliminar definitivamente los archivos en D:/Basura."""
+    """Diálogo para recuperar o eliminar definitivamente los archivos en D:/Basura.
+    Muestra miniaturas en vista de cuadrícula; doble clic abre el archivo."""
+
+    THUMB_SIZE = 140
+    _ITEM_W = 160
+    _ITEM_H = 185
 
     _CSS = (
-        "QDialog { background:#1a1a2e; }"
+        "QDialog { background:#151520; }"
         "QLabel { color:#e0e0e0; }"
-        "QTableWidget { background:#111; color:#ddd; gridline-color:#333; "
-        "  border:none; font-size:11px; }"
-        "QTableWidget::item { padding:4px 6px; }"
-        "QTableWidget::item:selected { background:#2a4a8a; color:#fff; }"
-        "QHeaderView::section { background:#222; color:#aaa; border:none; "
-        "  padding:4px; font-size:10px; }"
+        "QListWidget { background:#111; border:none; outline:none; }"
+        "QListWidget::item { color:#ccc; font-size:10px; border-radius:4px; padding:2px; }"
+        "QListWidget::item:selected { background:#2a4a8a; color:#fff; }"
+        "QListWidget::item:hover { background:#1e1e3a; }"
         "QPushButton { background:#2a2a3e; color:#ddd; border:1px solid #444; "
         "  border-radius:5px; padding:4px 14px; font-size:11px; }"
         "QPushButton:hover { background:#3a3a5e; border-color:#888; }"
-        "QPushButton#rec { background:#1e4a1e; color:#9fdf9f; border-color:#2a6a2a; }"
-        "QPushButton#rec:hover { background:#2a6a2a; }"
-        "QPushButton#del { background:#4a1e1e; color:#df9f9f; border-color:#6a2a2a; }"
-        "QPushButton#del:hover { background:#6a2a2a; }"
         "QPushButton#recAll { background:#1a3a1a; color:#7fdf7f; border-color:#2a5a2a; "
         "  padding:6px 20px; font-weight:bold; }"
         "QPushButton#recAll:hover { background:#2a5a2a; }"
         "QPushButton#delAll { background:#3a1a1a; color:#df7f7f; border-color:#5a2a2a; "
         "  padding:6px 20px; font-weight:bold; }"
         "QPushButton#delAll:hover { background:#5a2a2a; }"
+        "QMenu { background:#2a2a2a; color:#fff; border:1px solid #555; }"
+        "QMenu::item:selected { background:#3a6ec0; }"
     )
 
     def __init__(self, db=None, parent=None):
         super().__init__(parent)
         self._db = db
+        self._files: list = []   # list of Path
+        self._log: dict = {}     # basura_path_str -> original_path_str
         self.setWindowTitle("🗑 Recuperador de Basura")
-        self.setMinimumSize(900, 520)
+        self.setMinimumSize(920, 600)
         self.setStyleSheet(self._CSS)
         self._build_ui()
         self._refresh()
 
     def _build_ui(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(6)
 
         # Header
         hdr = QHBoxLayout()
@@ -3383,32 +3386,53 @@ class _BasuraDialog(QDialog):
         lbl.setStyleSheet("font-size:14px; font-weight:bold; color:#b0c8ff;")
         hdr.addWidget(lbl)
         hdr.addStretch()
+        self._lbl_count = QLabel("")
+        self._lbl_count.setStyleSheet("color:#888; font-size:10px;")
+        hdr.addWidget(self._lbl_count)
         btn_refresh = QPushButton("🔄 Actualizar")
         btn_refresh.clicked.connect(self._refresh)
         hdr.addWidget(btn_refresh)
         lay.addLayout(hdr)
 
-        # Table
-        self._table = QTableWidget(0, 5)
-        self._table.setHorizontalHeaderLabels(["Nombre", "Carpeta origen", "Tipo", "Tamaño", "Acciones"])
-        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self._table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(4, 180)
-        self._table.verticalHeader().setVisible(False)
-        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setAlternatingRowColors(True)
-        self._table.setStyleSheet(self._CSS + "QTableWidget { alternate-background-color:#151522; }")
-        lay.addWidget(self._table, 1)
+        # Grid view
+        self._grid = QListWidget()
+        self._grid.setViewMode(QListView.ViewMode.IconMode)
+        self._grid.setIconSize(QSize(self.THUMB_SIZE, self.THUMB_SIZE))
+        self._grid.setGridSize(QSize(self._ITEM_W, self._ITEM_H))
+        self._grid.setResizeMode(QListView.ResizeMode.Adjust)
+        self._grid.setMovement(QListView.Movement.Static)
+        self._grid.setSpacing(6)
+        self._grid.setWrapping(True)
+        self._grid.setWordWrap(True)
+        self._grid.setUniformItemSizes(True)
+        self._grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._grid.itemDoubleClicked.connect(self._on_double_click)
+        self._grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._grid.customContextMenuRequested.connect(self._on_context_menu)
+        self._grid.currentItemChanged.connect(self._on_selection_changed)
+        lay.addWidget(self._grid, 1)
+
+        # Info bar for selected item
+        self._lbl_info = QLabel("")
+        self._lbl_info.setStyleSheet("color:#8ab; font-size:10px; padding:2px 4px;")
+        self._lbl_info.setWordWrap(True)
+        lay.addWidget(self._lbl_info)
 
         # Bottom buttons
         bot = QHBoxLayout()
-        self._lbl_count = QLabel("")
-        self._lbl_count.setStyleSheet("color:#888; font-size:10px;")
-        bot.addWidget(self._lbl_count)
+        self._btn_rec_sel = QPushButton("♻ Recuperar seleccionados")
+        self._btn_rec_sel.clicked.connect(self._recover_selected)
+        self._btn_rec_sel.setEnabled(False)
+        bot.addWidget(self._btn_rec_sel)
+        self._btn_del_sel = QPushButton("🗑 Borrar seleccionados")
+        self._btn_del_sel.setStyleSheet(
+            "QPushButton { background:#3a1a1a; color:#df9f9f; border:1px solid #5a2a2a; "
+            "border-radius:5px; padding:4px 14px; font-size:11px; }"
+            "QPushButton:hover { background:#5a2a2a; }"
+        )
+        self._btn_del_sel.clicked.connect(self._delete_selected)
+        self._btn_del_sel.setEnabled(False)
+        bot.addWidget(self._btn_del_sel)
         bot.addStretch()
         btn_rec_all = QPushButton("♻ Recuperar todo")
         btn_rec_all.setObjectName("recAll")
@@ -3423,129 +3447,152 @@ class _BasuraDialog(QDialog):
         bot.addWidget(btn_close)
         lay.addLayout(bot)
 
+    # ── thumbnail generation ─────────────────────────────────────────────
+
+    def _make_thumb(self, path: Path) -> QIcon:
+        """Genera miniatura: QPixmap para imágenes, primer frame cv2 para vídeos."""
+        ext = path.suffix.lower()
+        if ext in EXTENSIONES_IMAGEN:
+            pm = QPixmap(str(path))
+            if not pm.isNull():
+                return QIcon(pm.scaled(
+                    self.THUMB_SIZE, self.THUMB_SIZE,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ))
+        elif ext in EXTENSIONES_VIDEO:
+            try:
+                import cv2
+                cap = cv2.VideoCapture(str(path))
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                if total > 0:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, min(30, total - 1))
+                ok, frame = cap.read()
+                cap.release()
+                if ok:
+                    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    h, w, ch = frame.shape
+                    from PyQt6.QtGui import QImage
+                    img = QImage(frame.data, w, h, ch * w, QImage.Format.Format_RGB888)
+                    pm = QPixmap.fromImage(img)
+                    return QIcon(pm.scaled(
+                        self.THUMB_SIZE, self.THUMB_SIZE,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    ))
+            except Exception:
+                pass
+        # Fallback: placeholder oscuro con icono de texto
+        pm = QPixmap(self.THUMB_SIZE, self.THUMB_SIZE)
+        pm.fill(QColor(30, 30, 50))
+        painter = QPainter(pm)
+        painter.setPen(QColor(120, 120, 180))
+        painter.setFont(painter.font())
+        icon_char = "🎬" if ext in EXTENSIONES_VIDEO else "🖼"
+        painter.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, icon_char)
+        painter.end()
+        return QIcon(pm)
+
+    # ── data ────────────────────────────────────────────────────────────
+
     def _refresh(self):
-        self._table.setRowCount(0)
+        self._grid.clear()
+        self._lbl_info.setText("")
         if not BASURA_PATH.exists():
             self._lbl_count.setText("D:/Basura no existe")
             return
-        log = _load_basura_log()
+        self._log = _load_basura_log()
         exts = EXTENSIONES_VIDEO | EXTENSIONES_IMAGEN
-        files = sorted(
+        self._files = sorted(
             [f for f in BASURA_PATH.iterdir() if f.is_file() and f.suffix.lower() in exts],
             key=lambda p: p.stat().st_mtime if p.exists() else 0,
             reverse=True,
         )
-        self._table.setRowCount(len(files))
-        for row, f in enumerate(files):
+        for f in self._files:
+            icon = self._make_thumb(f)
+            item = QListWidgetItem(icon, f.name)
+            item.setData(Qt.ItemDataRole.UserRole, str(f))          # basura path
             key = str(f).replace("\\", "/")
-            original = log.get(key, "")
-            tipo = "🎬 Vídeo" if f.suffix.lower() in EXTENSIONES_VIDEO else "🖼 Foto"
-            try:
-                size_mb = f.stat().st_size / (1024 * 1024)
-                size_str = f"{size_mb:.1f} MB"
-            except OSError:
-                size_str = "—"
-            origen = str(Path(original).parent) if original else "Desconocido"
+            item.setData(Qt.ItemDataRole.UserRole + 1, self._log.get(key, ""))  # original path
+            item.setSizeHint(QSize(self._ITEM_W, self._ITEM_H))
+            item.setToolTip(self._item_tooltip(f, self._log.get(key, "")))
+            self._grid.addItem(item)
+        n = len(self._files)
+        self._lbl_count.setText(f"{n} archivo{'s' if n != 1 else ''}")
+        self._btn_rec_sel.setEnabled(False)
+        self._btn_del_sel.setEnabled(False)
 
-            self._table.setItem(row, 0, QTableWidgetItem(f.name))
-            self._table.setItem(row, 1, QTableWidgetItem(origen))
-            self._table.setItem(row, 2, QTableWidgetItem(tipo))
-            self._table.setItem(row, 3, QTableWidgetItem(size_str))
-
-            # Action buttons cell
-            cell_w = QWidget()
-            cell_lay = QHBoxLayout(cell_w)
-            cell_lay.setContentsMargins(4, 2, 4, 2)
-            cell_lay.setSpacing(4)
-            btn_rec = QPushButton("♻ Recuperar")
-            btn_rec.setObjectName("rec")
-            btn_rec.setFixedHeight(24)
-            btn_del = QPushButton("🗑 Borrar")
-            btn_del.setObjectName("del")
-            btn_del.setFixedHeight(24)
-            btn_rec.clicked.connect(lambda _, fp=f, op=original: self._recover_file(fp, op))
-            btn_del.clicked.connect(lambda _, fp=f: self._delete_file(fp))
-            cell_lay.addWidget(btn_rec)
-            cell_lay.addWidget(btn_del)
-            self._table.setCellWidget(row, 4, cell_w)
-            self._table.setRowHeight(row, 32)
-
-        self._lbl_count.setText(f"{len(files)} archivo{'s' if len(files) != 1 else ''} en basura")
-
-    def _recover_file(self, basura_path: Path, original_str: str):
-        if not basura_path.exists():
-            self._refresh()
-            return
-        if not original_str:
-            # No se conoce origen: pedir carpeta al usuario
-            folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta destino", "")
-            if not folder:
-                return
-            destino = Path(folder) / basura_path.name
-        else:
-            destino = Path(original_str)
-        # Evitar colisión
-        if destino.exists():
-            stem, suffix = destino.stem, destino.suffix
-            c = 1
-            while destino.exists():
-                destino = destino.with_name(f"{stem}_{c}{suffix}")
-                c += 1
+    def _item_tooltip(self, path: Path, original: str) -> str:
         try:
-            destino.parent.mkdir(parents=True, exist_ok=True)
-            basura_path.rename(destino)
-            if self._db:
-                try:
-                    self._db.renombrar_ruta(str(basura_path), str(destino))
-                except Exception:
-                    pass
-            _remove_basura_log_entry(basura_path)
-        except OSError as e:
-            QMessageBox.warning(self, "Error al recuperar", str(e))
-        self._refresh()
+            size_mb = path.stat().st_size / (1024 * 1024)
+            size_str = f"{size_mb:.1f} MB"
+        except OSError:
+            size_str = "—"
+        origen = str(Path(original).parent) if original else "Desconocido"
+        return f"{path.name}\nTamaño: {size_str}\nOrigen: {origen}"
 
-    def _delete_file(self, basura_path: Path):
-        box = QMessageBox(self)
-        box.setStyleSheet(
-            "QMessageBox { background:#1b1f2a; }"
-            "QMessageBox QLabel { color:#e8eeff; }"
-            "QMessageBox QPushButton { background:#2a3c6e; color:#fff; border:1px solid #3a4f86; "
-            "border-radius:6px; padding:6px 16px; }"
+    def _on_selection_changed(self, current, _prev):
+        if not current:
+            self._lbl_info.setText("")
+            self._btn_rec_sel.setEnabled(False)
+            self._btn_del_sel.setEnabled(False)
+            return
+        original = current.data(Qt.ItemDataRole.UserRole + 1)
+        origen = str(Path(original).parent) if original else "Origen desconocido"
+        self._lbl_info.setText(
+            f"  {current.text()}   →   {origen}"
         )
-        box.setWindowTitle("Borrar definitivamente")
-        box.setText(f"¿Eliminar permanentemente?\n\n{basura_path.name}")
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        box.setDefaultButton(QMessageBox.StandardButton.No)
-        if box.exec() != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            basura_path.unlink(missing_ok=True)
-            _remove_basura_log_entry(basura_path)
-        except OSError as e:
-            QMessageBox.warning(self, "Error al borrar", str(e))
-        self._refresh()
+        n = len(self._grid.selectedItems())
+        self._btn_rec_sel.setEnabled(n > 0)
+        self._btn_del_sel.setEnabled(n > 0)
 
-    def _recover_all(self):
-        if not BASURA_PATH.exists():
+    # ── actions ─────────────────────────────────────────────────────────
+
+    def _on_double_click(self, item: QListWidgetItem):
+        path = Path(item.data(Qt.ItemDataRole.UserRole))
+        if path.exists():
+            try:
+                os.startfile(str(path))
+            except Exception as e:
+                QMessageBox.warning(self, "Error al abrir", str(e))
+
+    def _on_context_menu(self, pos):
+        items = self._grid.selectedItems()
+        if not items:
             return
-        log = _load_basura_log()
-        exts = EXTENSIONES_VIDEO | EXTENSIONES_IMAGEN
-        files = [f for f in BASURA_PATH.iterdir() if f.is_file() and f.suffix.lower() in exts]
-        if not files:
-            return
-        box = QMessageBox(self)
-        box.setWindowTitle("Recuperar todo")
-        box.setText(f"¿Recuperar {len(files)} archivo(s) a su carpeta de origen?")
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        if box.exec() != QMessageBox.StandardButton.Yes:
-            return
-        errors = []
-        for f in files:
-            key = str(f).replace("\\", "/")
-            original_str = log.get(key, "")
+        menu = QMenu(self)
+        act_open = menu.addAction("▶ Abrir")
+        menu.addSeparator()
+        act_rec = menu.addAction("♻ Recuperar")
+        act_del = menu.addAction("🗑 Borrar definitivamente")
+        chosen = menu.exec(self._grid.mapToGlobal(pos))
+        if chosen is act_open and len(items) == 1:
+            self._on_double_click(items[0])
+        elif chosen is act_rec:
+            self._recover_items(items)
+        elif chosen is act_del:
+            self._delete_items(items, confirm=True)
+
+    def _recover_selected(self):
+        self._recover_items(self._grid.selectedItems())
+
+    def _delete_selected(self):
+        self._delete_items(self._grid.selectedItems(), confirm=True)
+
+    def _recover_items(self, items):
+        for item in items:
+            basura_path = Path(item.data(Qt.ItemDataRole.UserRole))
+            original_str = item.data(Qt.ItemDataRole.UserRole + 1)
+            if not basura_path.exists():
+                continue
             if not original_str:
-                continue  # sin origen conocido: ignorar en el "recuperar todo"
-            destino = Path(original_str)
+                folder = QFileDialog.getExistingDirectory(
+                    self, f"Seleccionar destino para: {basura_path.name}", "")
+                if not folder:
+                    continue
+                destino = Path(folder) / basura_path.name
+            else:
+                destino = Path(original_str)
             if destino.exists():
                 stem, suffix = destino.stem, destino.suffix
                 c = 1
@@ -3554,40 +3601,78 @@ class _BasuraDialog(QDialog):
                     c += 1
             try:
                 destino.parent.mkdir(parents=True, exist_ok=True)
-                f.rename(destino)
+                basura_path.rename(destino)
                 if self._db:
                     try:
-                        self._db.renombrar_ruta(str(f), str(destino))
+                        self._db.renombrar_ruta(str(basura_path), str(destino))
                     except Exception:
                         pass
-                _remove_basura_log_entry(f)
+                _remove_basura_log_entry(basura_path)
             except OSError as e:
-                errors.append(f"{f.name}: {e}")
-        if errors:
-            QMessageBox.warning(self, "Errores al recuperar", "\n".join(errors[:10]))
+                QMessageBox.warning(self, "Error al recuperar", str(e))
         self._refresh()
 
-    def _delete_all(self):
-        if not BASURA_PATH.exists():
+    def _delete_items(self, items, confirm=True):
+        if confirm:
+            names = "\n".join(i.text() for i in items[:5])
+            if len(items) > 5:
+                names += f"\n… y {len(items) - 5} más"
+            box = QMessageBox(self)
+            box.setWindowTitle("Borrar definitivamente")
+            box.setText(f"¿Eliminar permanentemente?\n\n{names}")
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return
+        for item in items:
+            path = Path(item.data(Qt.ItemDataRole.UserRole))
+            try:
+                path.unlink(missing_ok=True)
+                _remove_basura_log_entry(path)
+            except OSError as e:
+                QMessageBox.warning(self, "Error al borrar", str(e))
+        self._refresh()
+
+    def _recover_file(self, basura_path: Path, original_str: str):
+        items = [i for i in [self._grid.item(r) for r in range(self._grid.count())]
+                 if Path(i.data(Qt.ItemDataRole.UserRole)) == basura_path]
+        if items:
+            self._recover_items(items)
+
+    def _delete_file(self, basura_path: Path):
+        items = [i for i in [self._grid.item(r) for r in range(self._grid.count())]
+                 if Path(i.data(Qt.ItemDataRole.UserRole)) == basura_path]
+        if items:
+            self._delete_items(items, confirm=True)
+
+    def _recover_all(self):
+        all_items = [self._grid.item(r) for r in range(self._grid.count())]
+        with_origin = [i for i in all_items if i.data(Qt.ItemDataRole.UserRole + 1)]
+        if not with_origin:
+            QMessageBox.information(self, "Recuperar todo", "No hay archivos con carpeta de origen conocida.")
             return
-        exts = EXTENSIONES_VIDEO | EXTENSIONES_IMAGEN
-        files = [f for f in BASURA_PATH.iterdir() if f.is_file() and f.suffix.lower() in exts]
-        if not files:
+        box = QMessageBox(self)
+        box.setWindowTitle("Recuperar todo")
+        box.setText(f"¿Recuperar {len(with_origin)} archivo(s) a su carpeta de origen?")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        self._recover_items(with_origin)
+
+    def _delete_all(self):
+        all_items = [self._grid.item(r) for r in range(self._grid.count())]
+        if not all_items:
             return
         box = QMessageBox(self)
         box.setWindowTitle("Vaciar basura")
-        box.setText(f"¿Eliminar PERMANENTEMENTE {len(files)} archivo(s)?\n\nEsta acción no se puede deshacer.")
+        box.setText(f"¿Eliminar PERMANENTEMENTE {len(all_items)} archivo(s)?\n\nEsta acción no se puede deshacer.")
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         box.setDefaultButton(QMessageBox.StandardButton.No)
         if box.exec() != QMessageBox.StandardButton.Yes:
             return
-        for f in files:
-            try:
-                f.unlink(missing_ok=True)
-                _remove_basura_log_entry(f)
-            except OSError:
-                pass
-        self._refresh()
+        self._delete_items(all_items, confirm=False)
+
+
 
 
 class PhotoSlideshowWindow(QWidget):
