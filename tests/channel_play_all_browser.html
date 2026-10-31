@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de reproducción del canal</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description, timeout = 7000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+const videoId = win => win.location.hash.split("/watch/")[1]?.split("?")[0];
+const playlist = win => JSON.parse(win.sessionStorage.lt_pl || "null");
+const response = (win, body) => new win.Response(JSON.stringify(body), {
+  headers: { "Content-Type": "application/json" },
+});
+const control = { mode: "", requests: [], release: null, releaseReview: null, releaseCards: null,
+  cardRequests: [], captureCheer: false, cheer: null };
+const largeIds = ["b", ...Array.from({ length: 10002 }, (_, i) => "fixture-" + i)];
+function intercept(win) {
+  const original = win.fetch.bind(win);
+  win.fetch = (url, options) => {
+    if (typeof url === "string" && url.startsWith("/api/videos?")) {
+      const params = new URL(url, win.location.origin).searchParams;
+      if (params.get("channel") === "visible" && params.get("ids") === "1") {
+        control.requests.push({ offset: Number(params.get("offset")), seed: params.get("seed") });
+        if (control.mode === "error") return Promise.reject(new Error("Error de prueba"));
+        if (control.mode === "pending") return new Promise(resolve => {
+          control.release = () => resolve(original(url, options));
+        });
+        if (control.mode === "large") {
+          const offset = Number(params.get("offset"));
+          return Promise.resolve(response(win, { items: largeIds.slice(offset, offset + 10000), total: largeIds.length }));
+        }
+      }
+    }
+    if (control.captureCheer && typeof url === "string" && url.startsWith("/api/cheerpick")) {
+      control.cheer = JSON.parse(options.body);
+      return Promise.resolve(response(win, { ok: false, error: "Sin candidatos" }));
+    }
+    if (control.mode === "review-pending" && url === "/api/reviewed") {
+      return new Promise(resolve => { control.releaseReview = () => resolve(original(url, options)); });
+    }
+    if (control.mode === "cards-error" && url === "/api/playlist-video-cards") {
+      return Promise.resolve(response(win, { ok: false, error: "Error de tarjetas" }));
+    }
+    if (control.mode === "main-cards-pending" && url === "/api/playlist-video-cards") {
+      control.cardRequests.push(JSON.parse(options.body).ids);
+      return new Promise(resolve => { control.releaseCards = () => resolve(original(url, options)); });
+    }
+    if (control.mode === "large" && url === "/api/playlist-video-cards") {
+      const ids = JSON.parse(options.body).ids;
+      return Promise.resolve(response(win, { ok: true, items: ids.map(id => ({
+        id, title: id, channel: "visible", duration: 120, progress: 0, views: 0, wsec: 0, mtime: 1,
+      })) }));
+    }
+    return original(url, options);
+  };
+}
+async function openChannel(win, name) {
+  win.location.hash = "#/channel/" + encodeURIComponent(name);
+  await waitFor(() => win.document.querySelector("#playAll") &&
+    win.document.querySelector(".chan-head h1")?.textContent === name, "canal " + name);
+}
+async function waitForVideo(win, id, index, length) {
+  await waitFor(() => videoId(win) === id &&
+    win.document.querySelector("#relTitle")?.textContent.includes(`${index + 1} de ${length}`),
+    "vídeo " + (index + 1), 12000);
+}
+function checkSidebar(win, ids, index) {
+  const shown = [...win.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  check(shown.every(id => ids.includes(id)), "La lista visible contiene vídeos de otro canal");
+  check(shown[0] === ids[index] && (index === ids.length - 1 || shown[1] === ids[index + 1]),
+    "La lista visible no sigue el orden de reproducción");
+}
+
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  await waitFor(() => win.document.querySelector(".chips"), "inicio de LocalTube");
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  intercept(win);
+  win.localStorage.lt_cauto = "0";
+  win.localStorage.lt_unrev = "1";
+  await openChannel(win, "visible");
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => videoId(win) && videoId(win) !== "u" && win.document.querySelector("#vid"),
+    "vídeo del canal marcado como revisado");
+  const reviewedList = playlist(win);
+  check(reviewedList.channel === "visible" && reviewedList.items.length === 1 &&
+    reviewedList.items[0].id === videoId(win), "El renombrado perdió la lista del canal");
+  win.localStorage.lt_unrev = "0";
+  const expected = (await fetch("/api/videos?channel=visible&ids=1&limit=100").then(r => r.json())).items;
+  check(expected.includes("w") && !expected.includes("z"), "La prueba necesita canales asociados y externos");
+
+  await openChannel(win, "visible");
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => videoId(win) && win.document.querySelector("#vid"), "primer vídeo");
+  const queued = playlist(win);
+  check(queued && win.location.hash.includes("pl=1"), "Reproducir todo no creó una lista del canal");
+  const ids = queued.items.map(item => item.id);
+  check(ids.length === expected.length && new Set(ids).size === ids.length &&
+    expected.every(id => ids.includes(id)), "La lista no contiene exactamente los vídeos del canal");
+  check(queued.i === 0 && queued.lim === 0 && videoId(win) === ids[0], "La lista empezó en otra posición");
+  check(win.sessionStorage.lt_origin === "Canal visible", "Se perdió el origen del canal");
+  await waitForVideo(win, ids[0], 0, ids.length);
+  checkSidebar(win, ids, 0);
+
+  control.captureCheer = true;
+  win.localStorage.lt_csec = "2";
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => control.cheer, "selección automática de Cheers");
+  win.localStorage.lt_cauto = "0";
+  control.captureCheer = false;
+  check(JSON.stringify(control.cheer.ids) === JSON.stringify(ids), "Cheers no conservó la lista del canal");
+
+  win.document.querySelector("#bMulti").click();
+  const secondary = await waitFor(() => {
+    const node = win.document.querySelector("iframe[data-secondary-watch]");
+    return node?.contentDocument?.querySelector("#vid") ? node : null;
+  }, "reproductor secundario");
+  const secondaryList = JSON.parse(secondary.dataset.playlist);
+  check(secondaryList.channel === "visible" && secondaryList.stopAtEnd &&
+    JSON.stringify(secondaryList.items.map(item => item.id)) === JSON.stringify(ids),
+    "El reproductor secundario perdió la lista del canal");
+  check([...secondary.contentDocument.querySelectorAll("#relList .rel")]
+    .every(row => ids.includes(row.dataset.id)), "El secundario muestra vídeos de otro canal");
+  win.document.querySelector("#secondaryClose").click();
+
+  win.document.querySelector("#vid").dispatchEvent(new win.Event("ended"));
+  await waitFor(() => win.document.querySelector("#endcard").style.display === "flex", "cuenta atrás");
+  await waitForVideo(win, ids[1], 1, ids.length);
+  checkSidebar(win, ids, 1);
+  win.localStorage.lt_auto = "0";
+  win.document.querySelector("#vid").dispatchEvent(new win.Event("ended"));
+  await waitFor(() => win.document.querySelector("#endcard").style.display === "flex", "reproducción manual");
+  await sleep(9000);
+  check(videoId(win) === ids[1], "La lista avanzó con la reproducción automática desactivada");
+  win.document.querySelector("#endcard a").click();
+  await waitForVideo(win, ids[2], 2, ids.length);
+  win.localStorage.lt_auto = "1";
+  for (let index = 2; index < ids.length; index++) {
+    await waitForVideo(win, ids[index], index, ids.length);
+    checkSidebar(win, ids, index);
+    if (index < ids.length - 1) win.document.querySelector("#bNext").click();
+  }
+  win.document.querySelector("#vid").dispatchEvent(new win.Event("ended"));
+  await sleep(9000);
+  check(videoId(win) === ids[ids.length - 1], "Al terminar se reprodujo un vídeo de otro canal");
+  win.document.querySelector("#bNext").click();
+  await sleep(200);
+  check(videoId(win) === ids[ids.length - 1], "Siguiente salió de la lista al llegar al final");
+
+  await openChannel(win, "visible");
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => playlist(win)?.channel === "visible" && videoId(win) &&
+    win.document.querySelector("#relTitle")?.textContent.includes("1 de "), "segunda lista del canal");
+  const secondIds = playlist(win).items.map(item => item.id);
+  win.document.querySelector("#bMulti").click();
+  check(win.document.querySelector("iframe[data-secondary-watch]"),
+    "No se abrió el secundario: " + win.document.querySelector("#secondaryMessage").textContent);
+  const other = await waitFor(() => {
+    const node = win.document.querySelector("iframe[data-secondary-watch]");
+    return node?.contentDocument?.querySelector("#vid") ? node : null;
+  }, "segundo reproductor secundario");
+  const child = other.contentWindow;
+  await waitForVideo(child, secondIds[1], 1, secondIds.length);
+  win.localStorage.lt_auto = "0";
+  child.document.querySelector("#vid").dispatchEvent(new child.Event("ended"));
+  await sleep(9000);
+  check(videoId(child) === secondIds[1], "El secundario avanzó con la reproducción automática desactivada");
+  let releaseCards;
+  const cardRequests = [], childFetch = child.fetch.bind(child);
+  child.fetch = (url, options) => {
+    if (url === "/api/playlist-video-cards") {
+      cardRequests.push(JSON.parse(options.body).ids);
+      if (!releaseCards) return new Promise(resolve => {
+        releaseCards = () => resolve(childFetch(url, options));
+      });
+    }
+    return childFetch(url, options);
+  };
+  win.localStorage.lt_auto = "1";
+  child.document.querySelector("#vid").dispatchEvent(new child.Event("ended"));
+  await waitFor(() => releaseCards, "lista secundaria pendiente");
+  const renamedOld = secondIds.slice(3).find(id => id !== "b");
+  const renamed = await fetch("/api/rename", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: renamedOld, name: "renombrado_rwd" }),
+  }).then(r => r.json());
+  check(renamed.ok && renamed.new_id !== renamedOld, "No se pudo renombrar el vídeo de prueba");
+  for (const key of ["playlist", "side"]) {
+    const data = JSON.parse(other.dataset[key]);
+    data.items.forEach(item => { if (item.id === renamedOld) item.id = renamed.new_id; });
+    other.dataset[key] = JSON.stringify(data);
+  }
+  child.dispatchEvent(new child.CustomEvent("primary-renamed", {
+    detail: { oldId: renamedOld, newId: renamed.new_id },
+  }));
+  releaseCards();
+  await waitForVideo(child, secondIds[2], 2, secondIds.length);
+  check(cardRequests.length >= 2 && cardRequests[0].includes(renamedOld) &&
+    cardRequests[1].includes(renamed.new_id), "El secundario no actualizó una lista pendiente de renombrado");
+  const childShown = [...child.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  check(childShown.includes(renamed.new_id) && !childShown.includes(renamedOld),
+    "El secundario muestra el identificador anterior");
+  win.document.querySelector("#secondaryClose").click();
+
+  await openChannel(win, "visible");
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => playlist(win)?.channel === "visible" && videoId(win) &&
+    win.document.querySelector("#relTitle")?.textContent.includes("1 de "), "tercera lista del canal");
+  const thirdIds = playlist(win).items.map(item => item.id);
+  win.document.querySelector("#bMulti").click();
+  const thirdFrame = await waitFor(() => {
+    const node = win.document.querySelector("iframe[data-secondary-watch]");
+    return node?.contentDocument?.querySelector("#vid") ? node : null;
+  }, "tercer reproductor secundario");
+  await waitForVideo(thirdFrame.contentWindow, thirdIds[1], 1, thirdIds.length);
+  control.mode = "main-cards-pending";
+  control.releaseCards = null;
+  control.cardRequests = [];
+  win.document.querySelector("#bNext").click();
+  await waitFor(() => control.releaseCards, "lista principal pendiente");
+  const secondaryOld = thirdIds.slice(3).find(id => id !== "b");
+  const secondaryRename = await fetch("/api/rename", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: secondaryOld, name: "secundario_rwd" }),
+  }).then(r => r.json());
+  check(secondaryRename.ok && secondaryRename.new_id !== secondaryOld,
+    "No se pudo renombrar desde el secundario");
+  thirdFrame.dispatchEvent(new win.CustomEvent("secondary-renamed", {
+    detail: { oldId: secondaryOld, newId: secondaryRename.new_id },
+  }));
+  control.mode = "";
+  control.releaseCards();
+  try {
+    await waitForVideo(win, thirdIds[2], 2, thirdIds.length);
+  } catch (error) {
+    throw new Error(error.message + "; ruta: " + win.location.hash +
+      "; título: " + win.document.querySelector("#relTitle")?.textContent +
+      "; lista: " + JSON.stringify(playlist(win)));
+  }
+  const thirdList = playlist(win);
+  check(thirdList.i === 2 && thirdList.items.some(item => item.id === secondaryRename.new_id) &&
+    !thirdList.items.some(item => item.id === secondaryOld),
+    "El principal perdió el renombrado del secundario durante la carga");
+  const mainShown = [...win.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  check(mainShown.includes(secondaryRename.new_id) && !mainShown.includes(secondaryOld),
+    "El principal muestra una lista obsoleta tras el renombrado");
+  win.document.querySelector("#secondaryClose").click();
+
+  win.localStorage.lt_ct = "1";
+  await openChannel(win, "visible");
+  win.document.querySelector("#playAll").click();
+  await waitForVideo(win, "b", 0, 1);
+  check(playlist(win).items.length === 1 && playlist(win).items[0].id === "b",
+    "Reproducir todo no respetó el filtro de Cheers");
+  win.localStorage.lt_ct = "";
+  win.location.hash = "#/watch/z?pl=1";
+  await waitFor(() => win.document.querySelector(".empty")?.textContent.includes("no pertenece a la lista"),
+    "aviso de vídeo ajeno a la lista");
+  check(!win.document.querySelector("#vid"), "Se reprodujo un vídeo ajeno con la lista del canal");
+
+  const specialName = "Canal & +/Ñ";
+  await openChannel(win, specialName);
+  win.document.querySelector("#playAll").click();
+  await waitForVideo(win, "z", 0, 1);
+  check(playlist(win).channel === specialName && win.sessionStorage.lt_origin === "Canal " + specialName,
+    "No se conservó el nombre especial del canal");
+
+  await openChannel(win, "missing");
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("No hay vídeos en este canal"),
+    "aviso de canal vacío");
+  check(win.location.hash === "#/channel/missing", "Un canal vacío inició otra reproducción");
+
+  await openChannel(win, "visible");
+  control.mode = "error";
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("Error de prueba"), "aviso de error");
+  check(win.location.hash === "#/channel/visible" && !win.document.querySelector("#playAll").disabled,
+    "Un error inició una reproducción o dejó bloqueado el botón");
+
+  control.mode = "pending";
+  control.release = null;
+  control.requests = [];
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => control.release, "petición pendiente");
+  win.document.querySelector("#playAll").click();
+  check(control.requests.length === 1 && win.document.querySelector("#playAll").disabled,
+    "Se iniciaron varias peticiones de reproducción");
+  win.location.hash = "#/channels";
+  await waitFor(() => !win.document.querySelector("#playAll"), "salida del canal");
+  control.mode = "";
+  control.release();
+  await sleep(300);
+  check(win.location.hash === "#/channels", "Una respuesta antigua cambió la página");
+
+  await openChannel(win, "visible");
+  control.mode = "pending";
+  control.release = null;
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => control.release, "petición antes de cambiar filtros");
+  win.localStorage.lt_ct = "1";
+  control.mode = "";
+  control.release();
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("Los filtros han cambiado"),
+    "aviso de filtros modificados");
+  check(win.location.hash === "#/channel/visible", "Se inició una lista con filtros obsoletos");
+  win.localStorage.lt_ct = "";
+
+  const currentIds = (await fetch("/api/videos?channel=visible&ids=1&limit=100").then(r => r.json())).items;
+  const hidden = await fetch("/api/hide", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channel: "visible" }),
+  }).then(r => r.json());
+  check(hidden.ok && hidden.hidden, "No se pudo ocultar el canal de prueba");
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => videoId(win) && win.document.querySelector("#relTitle")?.textContent.includes("1 de "),
+    "reproducción del canal oculto");
+  check(playlist(win).items.length === currentIds.length &&
+    playlist(win).items.every(item => currentIds.includes(item.id)), "Se omitieron vídeos del canal oculto");
+  const shown = await fetch("/api/hide", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channel: "visible" }),
+  }).then(r => r.json());
+  check(shown.ok && !shown.hidden, "No se pudo restaurar el canal de prueba");
+
+  await openChannel(win, "visible");
+  const card = await waitFor(() => win.document.querySelector(".card .thumb"), "vídeos del canal");
+  const selected = card.closest(".card").dataset.id;
+  card.click();
+  await waitFor(() => videoId(win) === selected && win.document.querySelector("#relTitle")?.textContent.includes("1 de "),
+    "reproducción desde una tarjeta");
+  check(!playlist(win).channel && playlist(win).items[0].id === selected,
+    "La reproducción normal desde una tarjeta cambió de comportamiento");
+
+  await openChannel(win, "visible");
+  control.mode = "cards-error";
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => videoId(win) && win.document.querySelector("#vid"), "vídeo sin tarjetas");
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("Error de tarjetas"),
+    "aviso de tarjetas no disponibles");
+  const safeIds = playlist(win).items.map(item => item.id);
+  check([...win.document.querySelectorAll("#relList .rel")].every(row => safeIds.includes(row.dataset.id)),
+    "Se mostraron recomendaciones externas al fallar la lista");
+  win.document.querySelector("#bNext").click();
+  await waitForVideo(win, safeIds[1], 1, safeIds.length);
+  check(videoId(win) === safeIds[1], "No se pudo avanzar por la lista al fallar las tarjetas");
+
+  const pendingOld = safeIds.find(id => id !== "b");
+  const pending = await fetch("/api/rename", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: pendingOld, name: "pendiente" }),
+  }).then(r => r.json());
+  check(pending.ok && pending.new_id !== pendingOld, "No se pudo preparar la revisión pendiente");
+  win.localStorage.lt_unrev = "1";
+  await openChannel(win, "visible");
+  control.mode = "review-pending";
+  control.releaseReview = null;
+  win.document.querySelector("#playAll").click();
+  await waitFor(() => control.releaseReview, "revisión pendiente");
+  await openChannel(win, "visible");
+  await sleep(100);
+  control.mode = "";
+  control.releaseReview();
+  await waitFor(() => {
+    const id = playlist(win)?.items[0]?.id;
+    return id && id !== pending.new_id;
+  }, "lista tras la revisión");
+  check(win.location.hash === "#/channel/visible", "Una revisión antigua cambió la página");
+  win.localStorage.lt_unrev = "0";
+
+  await openChannel(win, "visible");
+  control.mode = "large";
+  control.requests = [];
+  win.document.querySelector("#playAll").click();
+  await waitForVideo(win, "b", 0, largeIds.length);
+  const large = playlist(win).items.map(item => item.id);
+  check(large.length === largeIds.length && large.every((id, i) => id === largeIds[i]),
+    "La lista del canal se truncó");
+  const preview = [...win.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  check(preview.length === 41 && preview.every((id, index) => id === largeIds[index]),
+    "La vista previa de la lista no conserva los próximos 40 vídeos");
+  check(control.requests.length === 2 && control.requests[0].offset === 0 &&
+    control.requests[1].offset === 10000 && control.requests[0].seed === control.requests[1].seed,
+    "La paginación no conservó el orden aleatorio");
+
+  frame.remove();
+  output.dataset.status = "passed";
+  output.textContent = "Reproducción y final de la lista del canal: correctos";
+}
+run().catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || String(error);
+});
+</script>
+</body>
+</html>

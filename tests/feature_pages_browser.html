@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de módulos de LocalTube</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description, timeout = 7000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow, doc = win.document;
+  const errors = [];
+  win.addEventListener("error", event => errors.push(event.message));
+  win.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+  await waitFor(() => doc.querySelector(".chips"), "inicio de LocalTube");
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  check(doc.querySelector('link[href="/styles/theme.css"]').sheet, "No se cargó el tema");
+
+  win.location.hash = "#/stats";
+  await waitFor(() => doc.querySelectorAll(".st-kpi").length === 6 && doc.querySelector("#stCh tbody"),
+    "estadísticas");
+  doc.querySelector('#stCh th[data-k="name"]').click();
+  check(doc.querySelector("#stCh tbody").textContent.includes("visible"), "Faltan canales en las estadísticas");
+
+  win.location.hash = "#/channels";
+  await waitFor(() => [...doc.querySelectorAll(".chcard")].some(card => card.textContent.includes("visible")),
+    "lista de canales");
+  win.location.hash = "#/subs";
+  await waitFor(() => doc.querySelector("#view")?.textContent.includes("Suscripciones"), "suscripciones");
+
+  win.location.hash = "#/icons";
+  const icon = await waitFor(() => doc.querySelector(".icocard"), "lista de iconos");
+  icon.click();
+  check(!doc.querySelector("#icoClearSel").hidden, "No se seleccionó el icono");
+  doc.querySelector("#icoClearSel").click();
+  check(doc.querySelector("#icoClearSel").hidden, "No se limpió la selección de iconos");
+
+  win.location.hash = "#/duplicates";
+  await waitFor(() => doc.querySelector("#dupTable")?.textContent.includes("fixture.ico"),
+    "inventario de repetidos");
+  const progress = doc.querySelector("#dupProgressToggle");
+  progress.click();
+  check(progress.getAttribute("aria-expanded") === "true", "No se desplegó el progreso");
+  doc.querySelector("#dupSearch").value = "fixture";
+  doc.querySelector("#dupSearchForm").dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }));
+  await waitFor(() => doc.querySelector("#dupTable")?.textContent.includes("fixture.ico"),
+    "búsqueda de repetidos");
+
+  win.location.hash = "#/splits";
+  await waitFor(() => doc.querySelector("#spGrid .spcell:not(.sploading)"), "cuadrícula de splits");
+  doc.querySelector("#spCfg").click();
+  check(!doc.querySelector("#spPanel").hidden && doc.querySelector('[data-f="demo"]'),
+    "No se abrió la configuración de splits");
+
+  win.location.hash = "#/watch/b";
+  await waitFor(() => doc.querySelector("#vid") && doc.querySelector("#bCheer"), "reproductor");
+  win.localStorage.lt_cauto = "1";
+  const video = doc.querySelector("#vid");
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "n", bubbles: true }));
+  check(win.sessionStorage.lt_chold === "1", "La tecla N no detuvo el cambio automático");
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "n", bubbles: true }));
+  check(win.sessionStorage.lt_chold === "0", "La tecla N no reanudó el cambio automático");
+  win.localStorage.lt_cauto = "0";
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  check(video.currentTime === 5, "El atajo de avance no cambió la posición");
+  doc.querySelector("#bAssociate").click();
+  const dialog = await waitFor(() => doc.querySelector(".association-dialog"), "asociación de canales");
+  const other = dialog.querySelector('input[value="outside"]');
+  check(other, "Falta el canal asociado de prueba");
+  other.click();
+  dialog.querySelector("[data-save]").click();
+  await waitFor(() => doc.querySelector("#associatedChannels")?.textContent.includes("outside"),
+    "guardar asociación");
+
+  doc.querySelector("#bCapture").click();
+  await waitFor(() => doc.querySelector(".cropov"), "selección de captura");
+  doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check(!doc.querySelector(".cropov"), "No se canceló la captura");
+
+  doc.querySelector("#bCheer").click();
+  let editor = await waitFor(() => doc.querySelector(".cheer-editor"), "editor de Cheers");
+  const original = [...editor.querySelectorAll(".cheer-edit-row")]
+    .find(row => Number(row.querySelector("[data-time]").value) === 20);
+  check(original, "Falta el Cheer original");
+  original.querySelector("[data-time]").value = "25.5";
+  original.querySelector('[data-act="save-cheer"]').click();
+  await waitFor(() => [...doc.querySelectorAll(".cheer-edit-row [data-time]")]
+    .some(input => Number(input.value) === 25.5), "edición del segundo");
+  editor = doc.querySelector(".cheer-editor");
+  editor.querySelector('[data-pick-type="1"]').click();
+  await waitFor(() => !doc.querySelector(".cheer-editor"), "tipo del Cheer nuevo");
+  check([...doc.querySelectorAll("#cheerRow [data-t]")].some(button => Number(button.dataset.t) === 25.5),
+    "La edición no actualizó el reproductor");
+
+  doc.querySelector("#bCheer").click();
+  editor = await waitFor(() => doc.querySelector(".cheer-editor"), "Cheer para cancelar");
+  editor.querySelector('[data-act="close"]').click();
+  await waitFor(() => doc.querySelector("#toast")?.textContent === "Cheer cancelado", "cancelación del Cheer");
+  let details = await fetch("/api/video/b?seed=1").then(response => response.json());
+  check(details.cheers.length === 2, "Cancelar el Cheer no conservó la lista anterior");
+
+  doc.querySelector("#bCheer").click();
+  editor = await waitFor(() => doc.querySelector(".cheer-editor"), "edición de tipos");
+  editor.querySelector('[data-act="edit"]').click();
+  const typeName = doc.querySelector(".ctrow input:not(.ccol)");
+  typeName.value = "Actualizado";
+  doc.querySelector('[data-act="save"]').click();
+  const type = await waitFor(() => doc.querySelector('[data-pick-name="Actualizado"]'), "guardar tipo");
+  type.click();
+  await waitFor(() => !doc.querySelector(".cheer-editor"), "selección del tipo actualizado");
+  check(doc.querySelector("#cheerRow").textContent.includes("Actualizado"),
+    "El tipo actualizado no se reflejó en el reproductor");
+  details = await fetch("/api/video/b?seed=1").then(response => response.json());
+  check(details.cheers.some(item => item.t === 25.5), "No se guardó el segundo editado");
+  check(!errors.length, "Errores de interfaz: " + errors.join("; "));
+
+  frame.remove();
+  output.dataset.status = "passed";
+  output.textContent = "Páginas y controles del reproductor: correctos";
+}
+run().catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || String(error);
+});
+</script>
+</body>
+</html>

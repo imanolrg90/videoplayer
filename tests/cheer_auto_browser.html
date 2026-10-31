@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de cambio automático</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+const jsonResponse = (win, data) => new win.Response(JSON.stringify(data), {
+  status: 200, headers: { "Content-Type": "application/json" },
+});
+const intercepted = { calls: [], choose: null, delayVideo: false, blockedVideo: "" };
+function observeRequests(win) {
+  const original = win.fetch.bind(win);
+  win.fetch = (url, options) => {
+    if (typeof url === "string" && url.startsWith("/api/cheerpick")) {
+      const body = JSON.parse(options.body);
+      intercepted.calls.push(body);
+      if (intercepted.choose) return intercepted.choose(win, body);
+    }
+    if (intercepted.blockedVideo && typeof url === "string" &&
+        url.startsWith("/api/video/" + intercepted.blockedVideo + "?")) {
+      return new Promise(() => {});
+    }
+    if (intercepted.delayVideo && typeof url === "string" && url.startsWith("/api/video/c?")) {
+      return sleep(500).then(() => original(url, options));
+    }
+    return original(url, options);
+  };
+}
+function setPlaylist(win, videos, ids, origin) {
+  win.sessionStorage.lt_pl = JSON.stringify({ items: ids.map(id => ({ id, t: 0 })), i: 0, lim: 0 });
+  win.sessionStorage.lt_side = JSON.stringify({ key: "pl", items: ids.map(id => videos.find(video => video.id === id)) });
+  win.sessionStorage.lt_origin = origin;
+}
+async function openMain(win, videos, ids, origin) {
+  win.localStorage.lt_cauto = "0";
+  setPlaylist(win, videos, ids, origin);
+  win.location.hash = "#/watch/a?pl=1&test=" + encodeURIComponent(origin);
+  await waitFor(() => win.document.querySelector("#relTitle")?.textContent.includes(origin), origin);
+}
+async function openSecondary(win) {
+  win.document.querySelector("#bMulti").click();
+  const frame = await waitFor(() => {
+    const current = win.document.querySelector("iframe[data-secondary-watch]");
+    return current?.contentDocument?.querySelector("#vid") ? current : null;
+  }, "reproductor secundario");
+  observeRequests(frame.contentWindow);
+  return frame;
+}
+async function resetApp(frame, win) {
+  intercepted.choose = null;
+  intercepted.delayVideo = false;
+  intercepted.blockedVideo = "";
+  await new Promise(resolve => {
+    frame.addEventListener("load", resolve, { once: true });
+    win.location.reload();
+  });
+  await waitFor(() => win.document.querySelector("#vid"), "reinicio del reproductor");
+  observeRequests(win);
+}
+const videoId = hash => hash.split("/watch/")[1]?.split("?")[0];
+
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  await waitFor(() => win.document.querySelector(".chips"), "inicio de LocalTube");
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  win.localStorage.lt_csec = "2";
+  const videos = (await fetch("/api/videos?limit=100").then(response => response.json())).items;
+  observeRequests(win);
+
+  await openMain(win, videos, ["a", "b", "c"], "Lista actual");
+  intercepted.calls = [];
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => videoId(win.location.hash) === "b" &&
+    win.document.querySelector("#relTitle")?.textContent.includes("2 de 3"), "salto dentro de la lista");
+  win.localStorage.lt_cauto = "0";
+  check(JSON.stringify(intercepted.calls[0].ids) === JSON.stringify(["a", "b", "c"]), "Se incluyeron vídeos externos");
+  const playlist = JSON.parse(win.sessionStorage.lt_pl);
+  check(playlist.i === 1 && playlist.items.length === 3 && win.location.hash.includes("pl=1"), "Se perdió la lista");
+
+  intercepted.calls = [];
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => intercepted.calls.some(call => call.vid === "b") &&
+    win.document.querySelector("#vid")?.currentTime === 19, "Cheer en el vídeo actual");
+  win.localStorage.lt_cauto = "0";
+  check(videoId(win.location.hash) === "b" && JSON.parse(win.sessionStorage.lt_pl).i === 1,
+    "Un Cheer en el vídeo actual cambió la posición de la lista");
+
+  await openMain(win, videos, ["a", "c"], "Sin Cheers");
+  intercepted.calls = [];
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("No hay Cheers en esta lista"),
+    "aviso de lista sin Cheers");
+  win.localStorage.lt_cauto = "0";
+  check(videoId(win.location.hash) === "a" && intercepted.calls[0].ids.join(",") === "a,c",
+    "Una lista sin Cheers saltó a la biblioteca");
+
+  await openMain(win, videos, ["a", "b"], "Filtros activos");
+  win.localStorage.lt_ct = "1";
+  win.localStorage.lt_top = "1";
+  win.localStorage.lt_unrev = "1";
+  intercepted.calls = [];
+  intercepted.choose = context => Promise.resolve(jsonResponse(context, { ok: false, error: "Sin candidatos" }));
+  win.localStorage.lt_cauto = "1";
+  const filtered = await waitFor(() => intercepted.calls[0], "filtros en la selección");
+  win.localStorage.lt_cauto = "0";
+  check(filtered.ct === "1" && filtered.top === "1" && filtered.unrev === "1",
+    "Los filtros no se enviaron con la lista");
+  win.localStorage.lt_ct = "";
+  win.localStorage.lt_top = "0";
+  win.localStorage.lt_unrev = "0";
+  intercepted.choose = null;
+
+  await openMain(win, videos, ["a", "b"], "Respuesta pendiente");
+  let release;
+  intercepted.choose = context => new Promise(resolve => {
+    release = () => resolve(jsonResponse(context, { ok: true, id: "b", t: 20 }));
+  });
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => release, "petición pendiente");
+  win.localStorage.lt_cauto = "0";
+  release();
+  await sleep(200);
+  check(videoId(win.location.hash) === "a", "El cambio continuó después de desactivarlo");
+  intercepted.choose = null;
+
+  await openMain(win, videos, ["a", "b"], "Lista antes de ordenar");
+  release = null;
+  intercepted.choose = context => new Promise(resolve => {
+    release = () => resolve(jsonResponse(context, { ok: true, id: "b", t: 20 }));
+  });
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => release, "petición antes de ordenar");
+  const sort = win.document.querySelector("#relSort");
+  sort.value = "recent";
+  sort.dispatchEvent(new win.Event("change", { bubbles: true }));
+  await waitFor(() => win.document.querySelector("#relTitle")?.textContent.includes("Más recientes"),
+    "lista ordenada");
+  release();
+  await sleep(200);
+  win.localStorage.lt_cauto = "0";
+  check(videoId(win.location.hash) === "a", "Se utilizó una respuesta de la lista anterior");
+  intercepted.choose = null;
+  const sorted = [...win.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  intercepted.calls = [];
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => win.location.hash.includes("pl=1&cheer=1"), "salto en la lista ordenada");
+  win.localStorage.lt_cauto = "0";
+  check(JSON.stringify(intercepted.calls[0].ids) === JSON.stringify(sorted) &&
+    JSON.stringify(JSON.parse(win.sessionStorage.lt_pl).items.map(item => item.id)) === JSON.stringify(sorted),
+    "El cambio no conservó la lista ordenada");
+  win.localStorage.lt_rsort = "";
+
+  win.sessionStorage.lt_origin = "Relacionados visibles";
+  win.location.hash = "#/watch/a?test=related";
+  await waitFor(() => win.document.querySelector("#relTitle")?.textContent.includes("Relacionados visibles"),
+    "lista de relacionados");
+  const visible = [...win.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  intercepted.calls = [];
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => win.location.hash.includes("pl=1&cheer=1"), "lista de relacionados conservada");
+  win.localStorage.lt_cauto = "0";
+  check(JSON.stringify(intercepted.calls[0].ids) === JSON.stringify(visible) &&
+    JSON.stringify(JSON.parse(win.sessionStorage.lt_pl).items.map(item => item.id)) === JSON.stringify(visible),
+    "El cambio no conservó la lista visible");
+
+  await openMain(win, videos, ["a", "b", "c"], "Carrera multisplit");
+  let secondary = await openSecondary(win);
+  const pending = [];
+  intercepted.delayVideo = true;
+  intercepted.choose = (context, body) => new Promise(resolve => {
+    if (pending.length >= 2) return resolve(jsonResponse(context, { ok: false, error: "Sin candidatos" }));
+    pending.push({ context, body, resolve });
+    if (pending.length === 2) {
+      pending.forEach(item => item.resolve(jsonResponse(item.context, { ok: true, id: "c", t: 50 })));
+    }
+  });
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => pending.length === 2, "dos elecciones simultáneas");
+  await sleep(200);
+  const mainChoice = videoId(win.location.hash);
+  const secondaryChoice = videoId(secondary.contentWindow.location.hash);
+  win.localStorage.lt_cauto = "0";
+  check(mainChoice !== secondaryChoice && [mainChoice, secondaryChoice].includes("c"),
+    "Ambos reproductores eligieron el mismo vídeo");
+  await sleep(700);
+  intercepted.delayVideo = false;
+  win.document.querySelector("#secondaryClose").click();
+  await resetApp(frame, win);
+
+  await openMain(win, videos, ["a", "b", "c"], "Reserva secundaria");
+  secondary = await openSecondary(win);
+  check(videoId(secondary.contentWindow.location.hash) === "b", "El secundario no empezó en el vídeo esperado");
+  const secondRace = [];
+  intercepted.delayVideo = true;
+  intercepted.choose = (context, body) => new Promise(resolve => {
+    if (secondRace.length >= 2) return resolve(jsonResponse(context, { ok: false, error: "Sin candidatos" }));
+    secondRace.push({ context, body, resolve });
+    if (secondRace.length === 2) {
+      const child = secondRace.find(item => item.body.vid === "b");
+      const main = secondRace.find(item => item.body.vid === "a");
+      child.resolve(jsonResponse(child.context, { ok: true, id: "c", t: 50 }));
+      setTimeout(() => main.resolve(jsonResponse(main.context, { ok: true, id: "c", t: 50 })), 50);
+    }
+  });
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => secondRace.length === 2, "reserva secundaria simultánea");
+  await sleep(200);
+  check(videoId(win.location.hash) === "a" && videoId(secondary.contentWindow.location.hash) === "c",
+    "El reproductor principal ignoró la reserva del secundario");
+  win.localStorage.lt_cauto = "0";
+  await sleep(700);
+  intercepted.delayVideo = false;
+  win.document.querySelector("#secondaryClose").click();
+  await resetApp(frame, win);
+
+  await openMain(win, videos, ["a", "b", "c", "d"], "Reserva cancelada");
+  secondary = await openSecondary(win);
+  secondary.contentDocument.querySelector("#vid").pause();
+  intercepted.blockedVideo = "c";
+  intercepted.choose = context => Promise.resolve(jsonResponse(context, { ok: true, id: "c", t: 50 }));
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => videoId(win.location.hash) === "c", "reserva pendiente");
+  win.localStorage.lt_cauto = "0";
+  win.document.querySelector('#relList a[href="#/watch/d"]').click();
+  await waitFor(() => videoId(win.location.hash) === "d" &&
+    win.document.querySelector(".ptitle")?.textContent.includes("d"), "navegación manual");
+  win.document.querySelector("#vid").pause();
+  intercepted.calls = [];
+  intercepted.choose = context => Promise.resolve(jsonResponse(context, { ok: false, error: "Sin candidatos" }));
+  secondary.contentDocument.querySelector("#vid").play();
+  win.localStorage.lt_cauto = "1";
+  const afterCancel = await waitFor(() => intercepted.calls.find(call => call.vid === "b"),
+    "reserva liberada");
+  win.localStorage.lt_cauto = "0";
+  check(!afterCancel.exclude.split(",").includes("c") && afterCancel.exclude.split(",").includes("d"),
+    "La navegación manual dejó una reserva obsoleta");
+  win.document.querySelector("#secondaryClose").click();
+  await resetApp(frame, win);
+
+  await openMain(win, videos, ["a", "b", "u"], "Vídeo revisado");
+  secondary = await openSecondary(win);
+  secondary.contentDocument.querySelector("#vid").pause();
+  intercepted.choose = context => Promise.resolve(jsonResponse(context, { ok: true, id: "u", t: 50 }));
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => {
+    const id = videoId(win.location.hash);
+    return id && id !== "a" && id !== "u" && win.document.querySelector(".ptitle")?.textContent.includes("u");
+  }, "renombrado al revisar");
+  win.localStorage.lt_cauto = "0";
+  const renamed = videoId(win.location.hash);
+  win.document.querySelector("#vid").pause();
+  intercepted.calls = [];
+  intercepted.choose = context => Promise.resolve(jsonResponse(context, { ok: false, error: "Sin candidatos" }));
+  secondary.contentDocument.querySelector("#vid").play();
+  win.localStorage.lt_cauto = "1";
+  const next = await waitFor(() => intercepted.calls.find(call => call.vid === "b"), "lista secundaria actualizada");
+  win.localStorage.lt_cauto = "0";
+  check(next.ids.includes(renamed) && !next.ids.includes("u"), "La lista secundaria conserva un identificador antiguo");
+  check(next.exclude.split(",").includes("a") && next.exclude.split(",").includes(renamed),
+    "Se perdió el historial del reproductor principal");
+
+  frame.remove();
+  output.dataset.status = "passed";
+  output.textContent = "Lista activa, lista vacía, multisplit y renombrado: correctos";
+}
+run().catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || String(error);
+});
+</script>
+</body>
+</html>

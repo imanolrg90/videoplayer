@@ -17,6 +17,7 @@ dist/
 # Local runtime/log data
 LOG/
 *.log
+/localtube_data/
 
 # Databases and transient recovery/corrupt files
 *.db
