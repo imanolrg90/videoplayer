@@ -129,7 +129,8 @@ class DuplicateMatchService:
                         long_row, long_hashes = clips[long_index]
                         long_position = entry & 4095
                         if (value ^ long_hashes[long_position]).bit_count() > 8 or \
-                                len(long_hashes) < len(short_hashes) or long_row["sha256"] == short_row["sha256"]:
+                                len(long_hashes) < len(short_hashes) or \
+                                (short_row["sha256"] and long_row["sha256"] == short_row["sha256"]):
                             continue
                         key = (long_index, long_position - short_position)
                         votes[key] = votes.get(key, 0) + 1
@@ -172,7 +173,7 @@ class DuplicateMatchService:
         app = self.app
         row = app.db().execute("SELECT COUNT(*), COALESCE(MAX(checked_at),0), COALESCE(SUM(size),0) "
                            "FROM duplicate_files WHERE kind='video'").fetchone()
-        return [row[0], row[1], row[2]]
+        return [row[0], row[1], row[2], 1]
 
     def _fragment_worker(self, out_path):
         app = self.app

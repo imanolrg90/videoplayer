@@ -2,7 +2,13 @@
 
 import math
 import os
+import re
 import time
+from datetime import date
+
+
+# Teclas imprimibles libres en el reproductor y Splits; las letras no distinguen mayusculas.
+COMBO_KEYS = tuple("deopuvxz") + tuple("!\"#$%&'()*+-/:;=@[\\]^_`{|}~")
 
 
 class CatalogService:
@@ -14,7 +20,7 @@ class CatalogService:
         now = time.time() if now is None else now
         return last_watched is None or now - last_watched >= app.CONTINUE_WATCHING_TTL
 
-    def video_dict(self, r, full=False):
+    def video_dict(self, r, full=False, include_score=True):
         app = self.app
         d = {k: r[k] for k in ("id", "title", "channel", "size", "mtime", "duration", "width", "height",
                                "views", "progress", "last_watched", "liked", "later", "completed", "bits", "hype", "wsec")}
@@ -23,17 +29,163 @@ class CatalogService:
         d["duration"] = d["duration"] or 0
         d["ext"] = os.path.splitext(r["path"])[1].lower()
         d["cheers"] = r["cheer_count"]
-        d["score"] = round(app.best_scores().get(r["id"], 0.0), 2)
-        d["score_parts"] = {k: round(x, 2) for k, x in app._best_cache["parts"].get(r["id"], {}).items()}
+        if include_score:
+            d["score"] = round(app.best_scores().get(r["id"], 0.0), 2)
+            d["score_parts"] = {k: round(x, 2) for k, x in app._best_cache["parts"].get(r["id"], {}).items()}
         d["transcode"] = d["ext"] in app.ALWAYS_TRANSCODE
         if full:
             d["path"] = r["path"]
         return d
 
+    def _filtered_query(self, q, where, args):
+        app = self.app
+        ranges = {
+            "views": ("COALESCE(s.views,0)", "visualizaciones", True),
+            "watch": ("(SELECT COALESCE(SUM(t.n),0)*2 FROM heat t WHERE t.video_id=v.id)", "segundos vistos", False),
+            "duration": ("COALESCE(v.duration,0)", "duración", False),
+            "bits": ("COALESCE(s.bits,0)", "Bits", True),
+            "hype": ("(SELECT COUNT(*) FROM hype h WHERE h.video_id=v.id)", "Hype", True),
+            "cheers": ("(SELECT COUNT(*) FROM cheers ch WHERE ch.video_id=v.id)", "Cheers", True),
+            "likes": ("MAX(COALESCE(s.liked,0),0)", "Me gusta", True),
+            "size_mb": ("COALESCE(v.size,0)/1048576.0", "tamaño en MB", False),
+            "width": ("COALESCE(v.width,0)", "anchura", True),
+            "height": ("COALESCE(v.height,0)", "altura", True),
+            "progress": ("CASE WHEN s.last_watched>=? THEN COALESCE(s.progress,0) ELSE 0 END", "progreso guardado", False),
+        }
+        for key, (expression, label, integer) in ranges.items():
+            bounds = {}
+            for bound, operator in (("min", ">="), ("max", "<=")):
+                raw = q.get("f_%s_%s" % (key, bound))
+                if raw in (None, ""):
+                    continue
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    return "El filtro de %s debe ser numérico." % label
+                if (not math.isfinite(value) or value < 0 or
+                        integer and (not value.is_integer() or value > 9223372036854775807)):
+                    return "El filtro de %s debe ser un número válido%s." % (
+                        label, " entero y no negativo" if integer else " no negativo")
+                bounds[bound] = value
+                if key == "progress":
+                    args.append(time.time() - app.CONTINUE_WATCHING_TTL)
+                where.append(expression + " " + operator + " ?")
+                args.append(int(value) if integer else value)
+            if bounds.get("min") is not None and bounds.get("max") is not None and bounds["min"] > bounds["max"]:
+                return "El mínimo de %s no puede superar el máximo." % label
+
+        selectors = {
+            "f_seen": {
+                "yes": "COALESCE(s.views,0)>0",
+                "no": "COALESCE(s.views,0)=0",
+            },
+            "f_completed": {
+                "yes": "COALESCE(s.completed,0)=1",
+                "no": "COALESCE(s.completed,0)=0",
+            },
+            "f_later": {
+                "yes": "COALESCE(s.later,0)=1",
+                "no": "COALESCE(s.later,0)=0",
+            },
+            "f_liked": {
+                "yes": "COALESCE(s.liked,0)>0",
+                "no": "COALESCE(s.liked,0)=0",
+                "disliked": "COALESCE(s.liked,0)<0",
+            },
+            "f_top": {
+                "yes": app.TOP_SQL,
+                "no": "NOT " + app.TOP_SQL,
+            },
+            "f_review": {
+                "reviewed": "NOT " + app.UNREV_SQL,
+                "unreviewed": app.UNREV_SQL,
+            },
+            "f_cheer_presence": {
+                "yes": "EXISTS(SELECT 1 FROM cheers ch WHERE ch.video_id=v.id)",
+                "no": "NOT EXISTS(SELECT 1 FROM cheers ch WHERE ch.video_id=v.id)",
+            },
+        }
+        for key, values in selectors.items():
+            selected = q.get(key, "")
+            if selected and selected != "all":
+                condition = values.get(selected)
+                if not condition:
+                    return "La opción seleccionada para %s no es válida." % key[2:]
+                where.append(condition)
+
+        hd = q.get("f_hd", "")
+        if hd:
+            if hd not in ("1", "4k"):
+                return "La resolución seleccionada no es válida."
+            where.append(app.resolution_sql(hd))
+
+        dates = {}
+        date_filters = (
+            ("f_date_from", ">=", "date(v.mtime,'unixepoch','localtime')"),
+            ("f_date_to", "<=", "date(v.mtime,'unixepoch','localtime')"),
+            ("f_watched_from", ">=", "date(s.last_watched,'unixepoch','localtime')"),
+            ("f_watched_to", "<=", "date(s.last_watched,'unixepoch','localtime')"),
+        )
+        for key, operator, expression in date_filters:
+            raw = q.get(key, "")
+            if raw:
+                try:
+                    selected_date = date.fromisoformat(raw)
+                except (TypeError, ValueError):
+                    return "La fecha debe tener el formato AAAA-MM-DD."
+                dates[key] = selected_date
+                where.append(expression + " " + operator + " ?")
+                args.append(selected_date.isoformat())
+        for start, end, label in (
+            ("f_date_from", "f_date_to", "modificación"),
+            ("f_watched_from", "f_watched_to", "reproducción"),
+        ):
+            if dates.get(start) and dates.get(end) and dates[start] > dates[end]:
+                return "La fecha inicial de %s no puede ser posterior a la final." % label
+
+        extension = q.get("f_extension", "").strip().lower().lstrip(".")
+        if extension:
+            if not re.fullmatch(r"[a-z0-9]{1,8}", extension):
+                return "La extensión del archivo no es válida."
+            where.append("LOWER(v.path) LIKE ?")
+            args.append("%." + extension)
+
+        raw_types = q.get("f_cheer_types", "")
+        if raw_types:
+            parts = raw_types.split(",")
+            if len(parts) > 50 or any(not part.isdigit() or int(part) <= 0 for part in parts):
+                return "La selección de tipos de Cheer no es válida."
+            type_ids = list(dict.fromkeys(int(part) for part in parts))
+            marks = ",".join("?" for _ in type_ids)
+            found = {row[0] for row in app.db().execute(
+                "SELECT id FROM cheer_types WHERE id IN (%s)" % marks, type_ids
+            )}
+            if found != set(type_ids):
+                return "Uno o más tipos de Cheer ya no existen."
+            mode = q.get("f_cheer_mode", "any")
+            if mode not in ("any", "all"):
+                return "El modo de selección de Cheers no es válido."
+            if mode == "any":
+                where.append(
+                    "EXISTS(SELECT 1 FROM cheers ch WHERE ch.video_id=v.id AND ch.type IN (%s))" % marks
+                )
+                args.extend(type_ids)
+            else:
+                where.append(
+                    "(SELECT COUNT(DISTINCT ch.type) FROM cheers ch "
+                    "WHERE ch.video_id=v.id AND ch.type IN (%s))=?" % marks
+                )
+                args.extend(type_ids)
+                args.append(len(type_ids))
+        return None
+
     def list_videos(self, q):
         app = self.app
         lst = q.get("list", "all")
-        sort = q.get("sort") or {"continue": "watched", "history": "watched", "hyped": "hype"}.get(lst, "recent")
+        sort = q.get("sort") or {
+            "continue": "watched", "history": "watched", "hyped": "hype",
+            "delete-recommended": "delete-recommended",
+        }.get(lst, "recent")
         seed = q.get("seed", "0")
         where, args = [], []
         if lst == "continue":
@@ -54,14 +206,35 @@ class CatalogService:
                          "WHERE cm.video_id=v.id)")
         elif lst == "unrev":
             where.append("rwd(v.path)=0")
+        elif lst == "delete-recommended":
+            where.append(
+                "(COALESCE(s.liked,0)<0 OR ("
+                "COALESCE(s.views,0)>0 AND COALESCE(s.completed,0)=0 "
+                "AND COALESCE(s.liked,0)=0 AND COALESCE(s.later,0)=0 "
+                "AND NOT EXISTS(SELECT 1 FROM hype h WHERE h.video_id=v.id) "
+                "AND NOT EXISTS(SELECT 1 FROM cheers ch WHERE ch.video_id=v.id) "
+                "AND COALESCE(v.duration,0)>=30 "
+                "AND (SELECT COALESCE(SUM(t.n),0)*2 FROM heat t WHERE t.video_id=v.id)"
+                "<MIN(60.0,v.duration*0.1)))"
+            )
+        elif lst == "filtered":
+            error = self._filtered_query(q, where, args)
+            if error:
+                return {"items": [], "total": 0, "error": error}
         if sort == "unseen":
             where.append("COALESCE(s.views,0)=0")
-        if not q.get("channel"):
+        if not q.get("channel") and not (lst == "all" and q.get("include_hidden") == "1"):
             where.append("v.channel NOT IN (SELECT channel FROM hidden)")
         if q.get("top") == "1":
             where.append(app.TOP_SQL)
         if q.get("unrev") == "1":
             where.append(app.UNREV_SQL)
+        resolution = app.resolution_sql(q.get("hd"))
+        if resolution:
+            where.append(resolution)
+        compatible = app.compatible_sql(q.get("compatible"))
+        if compatible:
+            where.append(compatible)
         if app.ct_sql(q.get("ct")):
             where.append(app.ct_sql(q.get("ct")))
         if q.get("channel"):
@@ -87,6 +260,12 @@ class CatalogService:
             "shortest": "CASE WHEN COALESCE(v.duration,0)=0 THEN 1 ELSE 0 END, v.duration ASC",
             "leastviews": "views ASC, v.mtime DESC",
             "mostwatched": "wsec DESC, v.mtime DESC", "leastwatched": "wsec ASC, v.mtime DESC",
+            "delete-recommended": (
+                "CASE WHEN COALESCE(s.liked,0)<0 THEN 0 ELSE 1 END, "
+                "CASE WHEN COALESCE(v.duration,0)>0 THEN "
+                "(SELECT COALESCE(SUM(t.n),0)*2.0 FROM heat t WHERE t.video_id=v.id)/v.duration "
+                "ELSE 0 END ASC, v.mtime DESC"
+            ),
         }.get(sort, "v.mtime DESC")
         order_args = [seed] if "?" in order else []
         wsql = (" WHERE " + " AND ".join(where)) if where else ""
@@ -126,8 +305,49 @@ class CatalogService:
             select = app.BASE_SELECT
         rows = c.execute(select + wsql + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                          args + order_args + [limit, offset]).fetchall()
-        return {"items": [r["id"] for r in rows] if ids_only else
-                [app.video_dict(r) for r in rows], "total": total}
+        if ids_only:
+            items = [r["id"] for r in rows]
+        else:
+            items = [app.video_dict(r) for r in rows]
+            if lst == "delete-recommended":
+                for item, row in zip(items, rows):
+                    if row["liked"] < 0:
+                        item["delete_reason"] = "Marcado con «No me gusta»"
+                    else:
+                        watched = row["wsec"] or 0
+                        duration = row["duration"] or 0
+                        percent = round(watched / duration * 100) if duration else 0
+                        item["delete_reason"] = (
+                            "Visto muy poco: %s s de %s s (%s%%)"
+                            % (round(watched), round(duration), percent)
+                        )
+        return {"items": items, "total": total}
+
+    def channel_best_moments(self, q):
+        app = self.app
+        channel = q.get("channel")
+        if not isinstance(channel, str) or not channel.strip():
+            return {"ok": False, "error": "Debes indicar un canal"}
+        where = [
+            "EXISTS(SELECT 1 FROM channel_memberships cm WHERE cm.video_id=v.id AND cm.channel=?)",
+            "v.duration>0", "h.b BETWEEN 0 AND 99", "h.n>0",
+        ]
+        if q.get("top") == "1":
+            where.append(app.TOP_SQL)
+        if q.get("unrev") == "1":
+            where.append(app.UNREV_SQL)
+        for condition in (app.resolution_sql(q.get("hd")), app.compatible_sql(q.get("compatible")), app.ct_sql(q.get("ct"))):
+            if condition:
+                where.append(condition)
+        rows = app.db().execute(
+            "SELECT id,t,n FROM ("
+            "SELECT v.id, h.b*v.duration/100.0 AS t, h.n, "
+            "ROW_NUMBER() OVER (PARTITION BY v.id ORDER BY h.n DESC,h.b) AS rank "
+            "FROM heat h JOIN videos v ON v.id=h.video_id WHERE " + " AND ".join(where) +
+            ") WHERE rank=1 ORDER BY n DESC,id LIMIT 50",
+            (channel,),
+        ).fetchall()
+        return {"ok": True, "items": [dict(row) for row in rows]}
 
     def playlist_video_cards(self, ids):
         app = self.app
@@ -158,6 +378,12 @@ class CatalogService:
             extra += " AND " + app.TOP_SQL
         if q.get("unrev") == "1":
             extra += " AND " + app.UNREV_SQL
+        resolution = app.resolution_sql(q.get("hd"))
+        if resolution:
+            extra += " AND " + resolution
+        compatible = app.compatible_sql(q.get("compatible"))
+        if compatible:
+            extra += " AND " + compatible
         base = "FROM cheers ch JOIN videos v ON v.id=ch.video_id WHERE ch.type IS NOT NULL" + extra
         c = app.db()
         types = {str(r["type"]): {"cheers": r["n"], "videos": r["vids"]} for r in
@@ -171,6 +397,18 @@ class CatalogService:
             out["sel"] = {"cheers": r["n"], "any": r["vids"], "all": allv}
         return out
 
+    def cheer_distribution(self, vid):
+        app = self.app
+        bins = [0] * 100
+        for row in app.db().execute(
+            "SELECT CAST(ch.t * 100.0 / v.duration AS INTEGER) AS bucket, COUNT(*) AS n "
+            "FROM cheers ch JOIN videos v ON v.id=ch.video_id "
+            "WHERE v.id<>? AND v.duration>0 AND ch.t>=0 AND ch.t<v.duration "
+            "GROUP BY bucket", (app.resolve_vid(vid),)
+        ):
+            bins[row["bucket"]] = row["n"]
+        return {"bins": bins}
+
     def cheer_pick(self, q):
         """Un cheer al azar que cumpla los filtros y, si se indica, pertenezca a la lista."""
         app = self.app
@@ -180,6 +418,12 @@ class CatalogService:
             where += " AND " + app.TOP_SQL
         if q.get("unrev") == "1":
             where += " AND " + app.UNREV_SQL
+        resolution = app.resolution_sql(q.get("hd"))
+        if resolution:
+            where += " AND " + resolution
+        compatible = app.compatible_sql(q.get("compatible"))
+        if compatible:
+            where += " AND " + compatible
         excl = [x for x in str(q.get("exclude") or "").split(",") if x.strip()]
         restricted = "ids" in q
         allowed = q.get("ids")
@@ -225,12 +469,25 @@ class CatalogService:
                                            if restricted else "no hay cheers de esos tipos")}
         return {"ok": True, "id": row["video_id"], "t": row["t"]}
 
-    def get_moments(self, limit=100, vid=None, top=False, unrev=False):
+    def get_moments(self, limit=100, vid=None, top=False, unrev=False, hd=False, compatible=False):
         """Momentos hype agrupados (clicks a menos de 8 s cuentan como el mismo momento)."""
         app = self.app
         c = app.db()
-        rows = c.execute("SELECT video_id, t FROM hype " + ("WHERE video_id=? " if vid else "") +
-                         "ORDER BY video_id, t", (vid,) if vid else ()).fetchall()
+        filters = [condition for condition in (app.resolution_sql(hd), app.compatible_sql(compatible)) if condition]
+        if filters:
+            where, args = filters, []
+            if vid:
+                where.append("h.video_id=?")
+                args.append(vid)
+            if top:
+                where.append(app.TOP_SQL)
+            if unrev:
+                where.append(app.UNREV_SQL)
+            rows = c.execute("SELECT h.video_id, h.t FROM hype h JOIN videos v ON v.id=h.video_id WHERE " +
+                             " AND ".join(where) + " ORDER BY h.video_id, h.t", args).fetchall()
+        else:
+            rows = c.execute("SELECT video_id, t FROM hype " + ("WHERE video_id=? " if vid else "") +
+                             "ORDER BY video_id, t", (vid,) if vid else ()).fetchall()
         clusters = []
         for r in rows:
             last = clusters[-1] if clusters else None
@@ -250,29 +507,40 @@ class CatalogService:
                 items.append(d)
         return items
 
-    def video_detail(self, vid, seed, top=False, rsort="", unrev=False, ct=""):
+    def video_detail(self, vid, seed, top=False, rsort="", unrev=False, ct="", hd=False, compatible=False,
+                     include_related=True, include_score=True):
         app = self.app
         c = app.db()
         vid = app.resolve_vid(vid)
         r = c.execute(app.BASE_SELECT + "WHERE v.id=?", (vid,)).fetchone()
         if not r:
             return None
-        rows = c.execute(app.BASE_SELECT + "WHERE v.id<>? AND v.channel NOT IN (SELECT channel FROM hidden)" + (" AND " + app.TOP_SQL if top else "") + (" AND " + app.UNREV_SQL if unrev else "") + (" AND " + app.ct_sql(ct) if app.ct_sql(ct) else ""), (vid,)).fetchall()
-        keys = {"recent": lambda x: -x["mtime"], "oldest": lambda x: x["mtime"], "views": lambda x: (-x["views"], -x["mtime"]),
-                "hype": lambda x: (-x["hype"], -x["views"]), "bits": lambda x: (-(x["bits"] or 0), -x["views"]),
-                "longest": lambda x: -(x["duration"] or 0),
-                "shortest": lambda x: (not x["duration"], x["duration"] or 0),
-                "leastviews": lambda x: (x["views"], -x["mtime"]),
-                "mostwatched": lambda x: (-x["wsec"], -x["mtime"]), "leastwatched": lambda x: (x["wsec"], -x["mtime"]),
-                "random": lambda x: app._rnd(x["id"], seed)}
-        if rsort in keys:
-            related = sorted(rows, key=keys[rsort])[:100]
-        else:
-            related = [x for _, x in app.rank_rows(rows, seed, ctx=r)[:40]]
+        related = []
+        if include_related:
+            resolution = app.resolution_sql(hd)
+            compatible_filter = app.compatible_sql(compatible)
+            rows = c.execute(app.BASE_SELECT + "WHERE v.id<>? AND v.channel NOT IN (SELECT channel FROM hidden)" +
+                             (" AND " + app.TOP_SQL if top else "") +
+                             (" AND " + app.UNREV_SQL if unrev else "") +
+                             (" AND " + resolution if resolution else "") +
+                             (" AND " + compatible_filter if compatible_filter else "") +
+                             (" AND " + app.ct_sql(ct) if app.ct_sql(ct) else ""), (vid,)).fetchall()
+            keys = {"recent": lambda x: -x["mtime"], "oldest": lambda x: x["mtime"], "views": lambda x: (-x["views"], -x["mtime"]),
+                    "hype": lambda x: (-x["hype"], -x["views"]), "bits": lambda x: (-(x["bits"] or 0), -x["views"]),
+                    "longest": lambda x: -(x["duration"] or 0),
+                    "shortest": lambda x: (not x["duration"], x["duration"] or 0),
+                    "leastviews": lambda x: (x["views"], -x["mtime"]),
+                    "mostwatched": lambda x: (-x["wsec"], -x["mtime"]), "leastwatched": lambda x: (x["wsec"], -x["mtime"]),
+                    "random": lambda x: app._rnd(x["id"], seed)}
+            if rsort in keys:
+                related = sorted(rows, key=keys[rsort])[:100]
+            else:
+                related = [x for _, x in app.rank_rows(rows, seed, ctx=r)[:40]]
         ch = c.execute("SELECT COUNT(*) FROM channel_memberships WHERE channel=?", (r["channel"],)).fetchone()[0]
         sub = c.execute("SELECT 1 FROM subs WHERE channel=?", (r["channel"],)).fetchone()
-        return {"video": app.video_dict(r, True), "related": [app.video_dict(x) for x in related],
-                "moments": app.hype_list(vid), "cheers": app.cheer_list(vid), "ctypes": app.ctype_list(), "heat": app.heat_list(vid),
+        return {"video": app.video_dict(r, True, include_score), "related": [app.video_dict(x, include_score=include_score) for x in related],
+                "moments": app.hype_list(vid), "cheers": app.cheer_list(vid), "ctypes": app.ctype_list(), "ccombos": app.ccombo_list(), "heat": app.heat_list(vid),
+                "combo_keys": COMBO_KEYS,
                 "channel": {"name": r["channel"], "count": ch, "subscribed": bool(sub)},
                 "associated_channels": app.video_channel_associations(vid)["associated"]}
 
@@ -332,6 +600,18 @@ class CatalogService:
         app = self.app
         return [{"id": r["id"], "name": r["name"], "color": r["color"] or "#3ddc84"} for r in
                 app.db().execute("SELECT id, name, color FROM cheer_types ORDER BY pos, id")]
+
+    def ccombo_list(self):
+        """Combos de tipos de Cheer; ignora tipos que ya no existen."""
+        app = self.app
+        c = app.db()
+        valid = {r[0] for r in c.execute("SELECT id FROM cheer_types")}
+        out = []
+        for r in c.execute("SELECT id, name, types, shortcut FROM cheer_combos ORDER BY pos, id"):
+            types = [int(t) for t in (r["types"] or "").split(",") if t.isdigit() and int(t) in valid]
+            if len(types) >= 2:
+                out.append({"id": r["id"], "name": r["name"], "types": types, "shortcut": r["shortcut"]})
+        return out
 
     def hype_list(self, vid):
         app = self.app

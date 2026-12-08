@@ -218,9 +218,23 @@ class DuplicateActionsService:
             c.execute("INSERT OR REPLACE INTO smlikes(path,ts) VALUES(?,?)", (target_key, latest_like))
             c.execute("DELETE FROM smlikes WHERE path=?", (source_key,))
 
+    def _merge_video_logs(self, c, source_id, target_id):
+        if source_id == target_id:
+            return
+        c.execute(
+            "INSERT INTO watch_log(day,hour,video_id,sec) "
+            "SELECT day,hour,?,sec FROM watch_log WHERE video_id=? AND 1 "
+            "ON CONFLICT(day,hour,video_id) DO UPDATE SET sec=watch_log.sec+excluded.sec",
+            (target_id, source_id),
+        )
+        c.execute("DELETE FROM watch_log WHERE video_id=?", (source_id,))
+        c.execute("UPDATE like_log SET video_id=? WHERE video_id=?", (target_id, source_id))
+
     def _merge_video_history(self, c, source_id, target_id):
         if source_id == target_id:
             return
+        self.app._merge_video_logs(c, source_id, target_id)
+        self.app._move_playlist_video(c, source_id, target_id)
         c.execute("INSERT OR IGNORE INTO video_channels(video_id,channel) "
                   "SELECT ?,channel FROM video_channels WHERE video_id=?", (target_id, source_id))
         source = c.execute(
@@ -260,7 +274,7 @@ class DuplicateActionsService:
     def duplicate_delete(self, file_id, survivors=None):
         app = self.app
         c = app.db()
-        row = c.execute("SELECT path FROM duplicate_files WHERE file_id=?", (file_id,)).fetchone()
+        row = c.execute("SELECT path,sha256 FROM duplicate_files WHERE file_id=?", (file_id,)).fetchone()
         if not row:
             return {"ok": False, "error": "Archivo no encontrado"}
         path = row["path"]
@@ -270,27 +284,32 @@ class DuplicateActionsService:
         transfer_to = ""
         transfer_path = ""
         if video:
-            requested = {str(item) for item in survivors or [] if item}
-            for group in app.duplicate_groups():
-                group_ids = {item["id"] for item in group["files"]}
-                if file_id not in group_ids:
+            file_key = str(file_id)
+            fragment_candidates = set()
+            with app.fragment_lock:
+                fragment_groups = app.fragment_state["ids"] or []
+            for group_ids in fragment_groups:
+                normalized = {str(item) for item in group_ids}
+                if file_key in normalized:
+                    fragment_candidates.update(normalized)
+            for candidate in (str(item) for item in survivors or [] if item):
+                if candidate == file_key:
                     continue
-                for candidate in survivors or []:
-                    candidate = str(candidate)
-                    if candidate not in requested or candidate not in group_ids:
-                        continue
-                    candidate_file = c.execute(
-                        "SELECT path FROM duplicate_files WHERE file_id=?", (candidate,)
-                    ).fetchone()
-                    target = c.execute(
-                        "SELECT id FROM videos WHERE path=? COLLATE NOCASE",
-                        (candidate_file["path"],),
-                    ).fetchone() if candidate_file else None
-                    if target:
-                        transfer_to = target["id"]
-                        transfer_path = candidate_file["path"]
-                        break
-                break
+                candidate_file = c.execute(
+                    "SELECT path,sha256 FROM duplicate_files WHERE file_id=?", (candidate,)
+                ).fetchone()
+                if not candidate_file or not (
+                        (row["sha256"] and candidate_file["sha256"] == row["sha256"])
+                        or candidate in fragment_candidates):
+                    continue
+                target = c.execute(
+                    "SELECT id FROM videos WHERE path=? COLLATE NOCASE",
+                    (candidate_file["path"],),
+                ).fetchone()
+                if target:
+                    transfer_to = target["id"]
+                    transfer_path = candidate_file["path"]
+                    break
             result = app.handle_post("/api/delete", {"id": video["id"], "transfer_to": transfer_to})
             if not result.get("ok"):
                 return result
@@ -319,8 +338,6 @@ class DuplicateActionsService:
         app = self.app
         full = os.path.abspath(path)
         for root in app.ROOTS:
-            if not os.path.isdir(root):
-                continue
             base = os.path.abspath(root)
             try:
                 if os.path.commonpath([base, full]) == base:

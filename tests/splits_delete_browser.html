@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Splits: borrado</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  for (let i = 0; i < 200; i++) {
+    if (fn()) return;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/#/splits";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow, doc = win.document;
+  const errors = [];
+  const requests = [];
+  let rejectDelete = true, releaseRename = null;
+  const fetch = win.fetch.bind(win);
+  win.fetch = async (url, options) => {
+    const body = url === "/api/split_file" ? JSON.parse(options.body) : null;
+    if (body?.action === "delete" && rejectDelete) {
+      rejectDelete = false;
+      throw new TypeError("fixture: sin conexion");
+    }
+    const response = await fetch(url, options);
+    if (body?.action === "rwd" && body.u.includes("photo")) {
+      await new Promise(resolve => { releaseRename = resolve; });
+    }
+    if (body) requests.push([body, await response.clone().json()]);
+    return response;
+  };
+  win.addEventListener("error", event => errors.push(event.message));
+  win.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+  await waitFor(() => doc.querySelector(".splabel")?.textContent.endsWith("video.mp4"), "primer elemento");
+  doc.querySelector('[data-a="del"]').click();
+  await waitFor(() => doc.querySelector("#toast")?.textContent.includes("No se pudo borrar: fixture: sin conexion"),
+    "mostrar el error de red");
+  check(doc.querySelector(".splabel").textContent.endsWith("video.mp4"), "El fallo debe conservar el elemento");
+  doc.querySelector('[data-a="del"]').click();
+  await waitFor(() => doc.querySelector(".splabel")?.textContent.includes("photo"), "borrar video y avanzar");
+  await waitFor(() => releaseRename, "renombrado automatico pendiente");
+  doc.querySelector(".spcell").dispatchEvent(new win.Event("pointerenter"));
+  doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "b", bubbles: true }));
+  releaseRename();
+  try {
+    await waitFor(() => doc.querySelector(".spempty")?.textContent === "Sin contenido", "borrar foto y vaciar split");
+  } catch (error) {
+    throw new Error(error.message + ": " + JSON.stringify({ requests, errors, toast: doc.querySelector("#toast")?.textContent, label: doc.querySelector(".splabel")?.textContent }));
+  }
+  const deletions = requests.filter(([body]) => body.action === "delete");
+  check(deletions.length === 2 && deletions.every(([, response]) => response.ok), "No se borraron ambos elementos");
+  check(deletions[1][0].u.endsWith("photo_rwd.png"), "Borrado con la ruta anterior al renombrado");
+  check(!errors.length, "Errores: " + errors.join("; "));
+  frame.remove();
+  output.dataset.status = "passed";
+  output.textContent = "Borrado de splits: correcto";
+}
+run().catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || String(error);
+});
+</script>
+</body>
+</html>

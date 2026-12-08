@@ -81,6 +81,16 @@ class ChannelAssociationsTests(unittest.TestCase):
             self.assertEqual(channels[name]["cheers"], 1)
             self.assertEqual(channels[name]["top_cheer"], "great")
 
+    def test_all_videos_can_include_hidden_channels_for_total_count(self):
+        self.c.execute("INSERT INTO hidden(channel) VALUES('2jun')")
+        self.c.commit()
+
+        self.assertEqual(localtube.list_videos({"list": "all"})["total"], 2)
+        self.assertEqual(
+            localtube.list_videos({"list": "all", "include_hidden": "1"})["total"],
+            3,
+        )
+
     def test_channel_top_three_cheers(self):
         vid = self.ids["2jun"]
         for i, name in enumerate(["a", "b", "c", "d"], 1):
@@ -108,6 +118,80 @@ class ChannelAssociationsTests(unittest.TestCase):
                          ["4mrna", "third"])
         self.associate([])
         self.assertEqual(localtube.list_videos({"channel": "4mrna"})["total"], 1)
+
+    def test_delete_recommendations_use_low_watch_time_and_explicit_dislike(self):
+        disliked, short, boundary, completed, engaged = (
+            self.ids["2jun"], self.ids["4mrna"], self.ids["third"], "completed", "engaged"
+        )
+        self.c.executemany(
+            "INSERT INTO videos(id,path,channel,title,title_l,size,mtime,duration,width,height) "
+            "VALUES(?,?,?,?,?,?,?,120,1920,1080)",
+            [
+                (completed, str(self.root / "completed.mp4"), "4mrna", "completed", "completed", 7, 1),
+                (engaged, str(self.root / "engaged.mp4"), "4mrna", "engaged", "engaged", 7, 1),
+            ],
+        )
+        self.c.executemany(
+            "INSERT INTO state(video_id,views,liked,completed) VALUES(?,?,?,?)",
+            [
+                (disliked, 1, -1, 0), (short, 2, 0, 0), (boundary, 1, 0, 0),
+                (completed, 1, 0, 1), (engaged, 1, 0, 0),
+            ],
+        )
+        self.c.executemany(
+            "INSERT INTO heat(video_id,b,n) VALUES(?,0,?)",
+            [(short, 4), (boundary, 6), (completed, 1), (engaged, 1)],
+        )
+        self.c.execute("INSERT INTO hype(video_id,t) VALUES(?,0)", (engaged,))
+        self.c.commit()
+
+        result = localtube.list_videos({"list": "delete-recommended"})
+        self.assertEqual([item["id"] for item in result["items"]], [disliked, short])
+        self.assertEqual(result["items"][0]["delete_reason"], "Marcado con «No me gusta»")
+        self.assertEqual(result["items"][1]["delete_reason"], "Visto muy poco: 8 s de 120 s (7%)")
+        self.assertEqual(
+            localtube.list_videos({"list": "delete-recommended", "ids": "1"})["items"],
+            [disliked, short],
+        )
+
+    def test_filtered_list_combines_numeric_ranges_and_cheer_type_modes(self):
+        first, second, third = self.ids.values()
+        self.c.executemany(
+            "INSERT INTO cheer_types(id,name,pos) VALUES(?,?,?)",
+            [(1, "Uno", 0), (2, "Dos", 1)],
+        )
+        now = localtube.time.time()
+        self.c.executemany(
+            "INSERT INTO state(video_id,views,bits,progress,last_watched) VALUES(?,?,?,?,?)",
+            [(first, 5, 4, 15, now), (second, 2, 1, 30, now), (third, 0, 5, 0, now)],
+        )
+        self.c.executemany(
+            "INSERT INTO heat(video_id,b,n) VALUES(?,0,?)",
+            [(first, 30), (second, 8), (third, 20)],
+        )
+        self.c.executemany(
+            "INSERT INTO cheers(video_id,t,type) VALUES(?,1,?)",
+            [(first, 1), (first, 2), (second, 1), (third, 2)],
+        )
+        self.c.commit()
+
+        result = localtube.list_videos({
+            "list": "filtered", "f_views_min": "3", "f_watch_min": "30",
+            "f_bits_max": "4", "f_progress_min": "15", "f_progress_max": "15",
+            "f_cheer_types": "1,2", "f_cheer_mode": "all",
+        })
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([item["id"] for item in result["items"]], [first])
+
+        any_result = localtube.list_videos({
+            "list": "filtered", "f_cheer_types": "1,2", "f_cheer_mode": "any", "ids": "1",
+        })
+        self.assertEqual(set(any_result["items"]), {first, second, third})
+        invalid = localtube.list_videos({
+            "list": "filtered", "f_views_min": "5", "f_views_max": "2",
+        })
+        self.assertEqual(invalid["total"], 0)
+        self.assertIn("mínimo", invalid["error"])
 
     def test_subscriptions_and_search_do_not_duplicate_videos(self):
         self.associate()

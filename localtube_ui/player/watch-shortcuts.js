@@ -1,11 +1,23 @@
+import { createSmartSeek } from "./smart-seek.js";
+
 export function createWatchShortcuts({
-  $, cheer, cur, el, flash, fmtDur, full, getHeat, goNext, hype, isAlive, pip, post,
-  seek, setSpeed, theater, tgl, toast, toggleCheerHold, total, video,
+  $, api, applyCheer, applyCombo, cheer, cur, el, flash, fmtDur, full, getCombos, getHeat, goNext, hype, isAlive, pip, post,
+  hasMomentCountdown = () => false, seek, setSpeed, theater, tgl, toast, toggleCheerHold, total, video,
 }) {
+  let smartSeek = createSmartSeek();
+  let cheerBins = null, loadingSmartSeek = false;
   return e => {
     const secondary = e.target.closest("#secondaryPanel");
-    if (!isAlive() || e.ctrlKey || e.metaKey || e.altKey || !secondary && /INPUT|TEXTAREA/.test(e.target.tagName) && e.target.id !== "vol") return;
+    if (!isAlive() || e.ctrlKey || e.metaKey || e.altKey || !secondary && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.id !== "vol") return;
     const k = e.key, t = cur();
+    if (k === "Escape") {
+      if ((!hasMomentCountdown() && localStorage.lt_cauto !== "1") ||
+          $(".cmodal,.cropov") || e.target.isContentEditable) return;
+      e.preventDefault();
+      if (secondary) e.stopImmediatePropagation();
+      if (!e.repeat) toggleCheerHold();
+      return;
+    }
     const silentBit = () => post("/api/bits", { id: video.id }).then(r => { video.bits = r.video.bits; $("#bitsN").textContent = video.bits || ""; });
     const acts = {
       n: toggleCheerHold,
@@ -16,12 +28,47 @@ export function createWatchShortcuts({
       "ñ": () => $("#bBits").click(), "Ñ": () => $("#bBits").click(),
       ",": () => el.paused && seek(t - 1 / 30), ".": () => el.paused && seek(t + 1 / 30),
       "<": () => setSpeed(-1), ">": () => setSpeed(1), N: goNext, s: goNext,
-      q: () => { const tt = total(); if (tt > 0) seek(cur() - tt * 0.01); },
-      w: () => { const tt = total(); if (tt > 0) seek(cur() + tt * 0.01); },
+      q: () => { const tt = total(); if (tt > 0) seek(cur() - Math.min(tt * 0.01, 10)); },
+      w: () => { const tt = total(); if (tt > 0) seek(cur() + Math.min(tt * 0.01, 10)); },
       b: () => $("#bDel").onclick(null, true),
-      r: () => {
+      r: async () => {
         const tt = total();
-        if (tt > 10) { const x = Math.floor(tt * (0.03 + Math.random() * 0.92)); seek(x); toast("🎲 Salto a " + fmtDur(x)); }
+        const smart = localStorage.getItem("lt_smart_seek") === "1";
+        if (smart && e.repeat) return;
+        if (!smart) smartSeek = createSmartSeek();
+        if (smart && !cheerBins) {
+          if (loadingSmartSeek) return;
+          loadingSmartSeek = true;
+          try {
+            const result = await api("/api/cheer-distribution?id=" + encodeURIComponent(video.id));
+            if (!Array.isArray(result.bins) || result.bins.length !== 100 ||
+                result.bins.some(n => !Number.isFinite(n) || n < 0)) {
+              throw new Error(result.error || "Distribución de Cheers no válida");
+            }
+            cheerBins = result.bins;
+          } catch (error) {
+            console.error("No se pudo cargar la distribución de Cheers:", error);
+            if (isAlive()) toast("⚠ No se pudo cargar la distribución de Cheers");
+            return;
+          } finally {
+            loadingSmartSeek = false;
+          }
+          if (!isAlive() || localStorage.getItem("lt_smart_seek") !== "1") return;
+        }
+        const next = smart ? smartSeek(total(), cur(), getHeat(), performance.now(), cheerBins) : null;
+        if (next) {
+          seek(next.t);
+          const label = next.kind === "cheer" ? "Zona frecuente de Cheers" :
+            next.kind === "random" ? "Salto aleatorio" :
+            next.views === 0 ? "Tramo sin reproducciones registradas" : "Tramo poco visto";
+          toast(`✨ ${label} · ${fmtDur(next.t)}`);
+        } else if (!smart && tt > 10) {
+          const x = Math.floor(tt * (0.03 + Math.random() * 0.92));
+          seek(x);
+          toast("🎲 Salto a " + fmtDur(x));
+        } else if (smart) {
+          toast("No hay otro tramo disponible para explorar");
+        }
         silentBit();
       },
       y: () => {
@@ -45,7 +92,13 @@ export function createWatchShortcuts({
       },
     };
     if (!acts[k] && /^[A-Z]$/.test(k) && "hcsrqwbny".includes(k.toLowerCase())) acts[k] = acts[k.toLowerCase()];
-    if (/^[0-9]$/.test(k)) acts[k] = () => seek(total() * (+k) / 10);
+    if (/^[0-9]$/.test(k) && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) &&
+        !e.target.isContentEditable && !$(".cmodal,.cropov")) {
+      acts[k] = () => { if (!e.repeat) applyCheer(+k); };
+    }
+    const combo = !acts[k] && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !e.target.isContentEditable &&
+      getCombos().find(cb => cb.shortcut && cb.shortcut === k.toLowerCase());
+    if (combo) acts[k] = () => { if (!e.repeat) applyCombo(combo.id); };
     if (acts[k]) { e.preventDefault(); if (secondary) e.stopImmediatePropagation(); acts[k](); }
   };
 }

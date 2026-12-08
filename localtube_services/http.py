@@ -117,6 +117,8 @@ class LocalTubeHandler(BaseHTTPRequestHandler):
             return self.send_bytes(out.read_bytes(), "image/jpeg", extra={"Cache-Control": "public, max-age=604800"})
         if path.startswith("/thumb/"):
             return self._thumb(path[7:].split(".")[0])
+        if path.startswith("/timeline-frame/"):
+            return self._timeline_frame(path[len("/timeline-frame/"):], q.get("t", ""))
         name = "index.html" if path in ("/", "") else path.lstrip("/")
         f = (app.UI_DIR / name).resolve()
         if app.UI_DIR not in f.parents or not f.is_file():
@@ -165,19 +167,32 @@ class LocalTubeHandler(BaseHTTPRequestHandler):
         if path == "/api/duplicate-folders":
             return self.send_json(app.list_duplicate_folders())
         if path == "/api/duplicate-status":
-            return self.send_json({"status": dict(app.status), "playing": app.is_video_playing()})
+            return self.send_json({"status": dict(app.status), "playing": app.is_video_playing(),
+                                   "workers": app.duplicate_workers()})
+        if path == "/api/playlists":
+            return self.send_json(app.saved_playlists())
+        if path == "/api/playlist":
+            result = app.saved_playlist(q)
+            return self.send_json(result, 200 if result["ok"] else 404)
         if path == "/api/videos":
             return self.send_json(app.list_videos(q))
         if path == "/api/random-video":
             return self.send_json(app.random_video(q))
         if path == "/api/channels":
             return self.send_json({"channels": app.channels_info()})
+        if path == "/api/channel-best-moments":
+            result = app.channel_best_moments(q)
+            return self.send_json(result, 200 if result["ok"] else 400)
         if path == "/api/suggest":
             return self.send_json({"items": app.suggest(q.get("q", ""))})
         if path == "/api/moments":
-            return self.send_json({"items": app.get_moments(int(q.get("limit", 100)), top=q.get("top") == "1", unrev=q.get("unrev") == "1")})
+            return self.send_json({"items": app.get_moments(int(q.get("limit", 100)), top=q.get("top") == "1",
+                                                           unrev=q.get("unrev") == "1", hd=q.get("hd"),
+                                                           compatible=q.get("compatible"))})
         if path == "/api/ctstats":
             return self.send_json(app.cheer_stats(q))
+        if path == "/api/cheer-distribution":
+            return self.send_json(app.cheer_distribution(q.get("id", "")))
         if path == "/api/cheerpick":
             return self.send_json(app.cheer_pick(q))
         if path == "/api/ctypes":
@@ -195,14 +210,20 @@ class LocalTubeHandler(BaseHTTPRequestHandler):
             return self.send_json({"folders": app.split_folders(), "config": app.split_config()})
         if path == "/api/splitmedia":
             fl = [x for x in q.get("f", "").split("|") if x]
-            return self.send_json({"items": app.split_media(
-                fl, q.get("top") == "1", q.get("unrev") == "1", q.get("durations") == "1")})
+            items = app.split_media(fl, q.get("top") == "1", q.get("unrev") == "1",
+                                    q.get("durations") == "1", hd=q.get("hd"), compatible=q.get("compatible"))
+            icons, icon_errors = app.split_icons(fl)
+            return self.send_json({"items": items, "icons": icons, "icon_errors": icon_errors})
         if path == "/api/stats":
             return self.send_json(app.stats_overview(int(q.get("days", 182) or 182)))
         if path == "/api/status":
             return self.send_json(dict(app.status, roots=app.ROOTS, ffmpeg=bool(app.FFMPEG)))
         if path.startswith("/api/video/"):
-            d = app.video_detail(path[11:], q.get("seed", "0"), q.get("top") == "1", q.get("rsort", ""), q.get("unrev") == "1", q.get("ct", ""))
+            d = app.video_detail(path[11:], q.get("seed", "0"), q.get("top") == "1",
+                                 q.get("rsort", ""), q.get("unrev") == "1", q.get("ct", ""),
+                                 hd=q.get("hd"), compatible=q.get("compatible"),
+                                 include_related=q.get("related") != "0",
+                                 include_score=q.get("score") != "0")
             return self.send_json(d if d else {"error": "no encontrado"}, 200 if d else 404)
         self.send_json({"error": "ruta desconocida"}, 404)
 
@@ -217,6 +238,34 @@ class LocalTubeHandler(BaseHTTPRequestHandler):
         if not out:
             return self.send_bytes(b"", "image/jpeg", 404)
         self.send_bytes(out.read_bytes(), "image/jpeg", extra={"Cache-Control": "public, max-age=604800"})
+
+    def _timeline_frame(self, vid, timestamp):
+        app = self.app
+        if not re.fullmatch(r"[0-9]{1,9}", timestamp):
+            return self.send_json({"error": "Segundo de la miniatura no válido"}, 400)
+        row = self._row(vid)
+        if not row or not os.path.isfile(row["path"]):
+            return self.send_json({"error": "Vídeo no disponible"}, 404)
+        if not app.FFMPEG:
+            return self.send_json({"error": "FFmpeg no está disponible"}, 503)
+        if not app.preview_sem.acquire(blocking=False):
+            return self.send_json({"error": "Previsualizaciones ocupadas"}, 429)
+        try:
+            result = subprocess.run(
+                [app.FFMPEG, "-v", "error", "-nostdin", "-threads", "1",
+                 "-ss", timestamp, "-i", row["path"], "-map", "0:V:0", "-frames:v", "1",
+                 "-vf", "scale=240:136:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                 "-c:v", "mjpeg", "-threads", "1", "-q:v", "5", "-f", "image2pipe", "pipe:1"],
+                capture_output=True, timeout=5, creationflags=app.NOFLAGS)
+        except subprocess.TimeoutExpired:
+            return self.send_json({"error": "La miniatura tardó demasiado"}, 504)
+        except OSError:
+            return self.send_json({"error": "No se pudo iniciar FFmpeg"}, 503)
+        finally:
+            app.preview_sem.release()
+        if result.returncode or not result.stdout:
+            return self.send_json({"error": "No hay un fotograma disponible en ese segundo"}, 404)
+        self.send_bytes(result.stdout, "image/jpeg", extra={"Cache-Control": "private, max-age=60"})
 
     def _stream(self, vid):
         row = self._row(vid)

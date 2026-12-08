@@ -9,6 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='1' y='4' width='22' height='16' rx='5' fill='%23f00'/%3E%3Cpath d='M10 8.5v7l6-3.5z' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="LocalTube">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/styles/theme.css">
 </head>
@@ -17,10 +18,14 @@
   <div class="left">
     <button class="icon-btn" id="menuBtn" title="Menú"><svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg></button>
     <a class="logo" href="#/"><svg viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="5" fill="#f00"/><path d="M10 8.5v7l6-3.5z" fill="#fff"/></svg><span>LocalTube</span></a>
-    <label class="rnd" title="Modo aleatorio: los vídeos empiezan en un segundo al azar"><input type="checkbox" id="rndMode" aria-label="Aleatorio"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8" cy="8" r="1.5" fill="#0f0f0f"/><circle cx="16" cy="8" r="1.5" fill="#0f0f0f"/><circle cx="12" cy="12" r="1.5" fill="#0f0f0f"/><circle cx="8" cy="16" r="1.5" fill="#0f0f0f"/><circle cx="16" cy="16" r="1.5" fill="#0f0f0f"/></svg><span aria-hidden="true">Aleatorio</span></label>
+    <div class="top-filters">
+    <label class="rnd" title="Modo aleatorio: los vídeos empiezan en un segundo al azar"><input type="checkbox" id="rndMode" aria-label="Aleatorio"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><g class="dice-pips"><circle cx="8" cy="8" r="1.5"/><circle cx="16" cy="8" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="8" cy="16" r="1.5"/><circle cx="16" cy="16" r="1.5"/></g></svg><span aria-hidden="true">Aleatorio</span></label>
     <label class="rnd" title="Empezar en un cheer aleatorio del vídeo; tiene prioridad sobre Aleatorio"><input type="checkbox" id="cheerMode" aria-label="Cheer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v2h-1v3.1l2.4 2.4A2 2 0 0 1 20 11v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 .6-1.4L7 7.1V4H6V2zm3 2v3.9L6 11v9h12v-9l-3-3.1V4H9zm1 4h4v2h-4V8z"/></svg><span aria-hidden="true">Cheer</span></label>
+    <label class="rnd" title="Filtro de resolución: 1080p+, 4K+ o desactivado"><input type="checkbox" id="hdMode" aria-label="Filtro de resolución desactivado; pulsa para mostrar vídeos de 1080p o superior"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="5" width="21" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><text x="12" y="15" font-size="7" font-weight="700" text-anchor="middle" fill="currentColor">HD</text></svg><span aria-hidden="true">1080p+</span></label>
+    <label class="rnd" title="Solo vídeos que se intentan reproducir directamente por su extensión; los códecs pueden requerir conversión"><input type="checkbox" id="compatibleMode" aria-label="Solo compatibles por extensión"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="5" width="21" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><text x="12" y="15" font-size="8" font-weight="700" text-anchor="middle" fill="currentColor">C+</text></svg><span aria-hidden="true">C+</span></label>
     <label class="rnd" title="Solo mostrar vídeos que tengan TOP en el nombre"><input type="checkbox" id="topMode" aria-label="Solo TOP"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 6.1 6.7 1-4.9 4.8 1.2 6.7-6-3.2-6 3.2 1.2-6.7-4.9-4.8 6.7-1z"/></svg><span aria-hidden="true">TOP</span></label>
     <label class="rnd" title="Solo mostrar vídeos sin revisar (sin rwd en el nombre)"><input type="checkbox" id="unrevMode" aria-label="Sin revisar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c-5.5 0-9.8 4.3-11 7 1.2 2.7 5.5 7 11 7s9.8-4.3 11-7c-1.2-2.7-5.5-7-11-7zm0 12a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-2.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></svg><span aria-hidden="true">Sin revisar</span></label>
+    </div>
     <div class="ctwrap"><button class="rnd" id="ctBtn" title="Filtrar por tipos de cheers"></button><div class="ctpop" id="ctPop" hidden></div></div>
   </div>
   <form class="search" id="searchForm" autocomplete="off">
@@ -28,6 +33,16 @@
     <button type="submit" title="Buscar"><svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg></button>
   </form>
   <div class="right">
+    <button class="icon-btn" id="themeBtn" type="button" aria-label="Tema claro" aria-pressed="false" title="Activar tema claro">
+      <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42M6.35 17.65l-1.42 1.42"/></svg>
+      <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.35A8.8 8.8 0 0 1 10.65 3.1a9 9 0 1 0 10.25 10.25Z"/></svg>
+    </button>
+    <button class="icon-btn" id="timelinePinBtn" type="button" aria-label="Anclar línea de tiempo" aria-pressed="false" title="Anclar línea de tiempo">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1V2H7v2h1v5l-3 3v2h6v6l1 2 1-2v-6h6v-2z"/></svg>
+    </button>
+    <button class="icon-btn" id="smartSeekBtn" type="button" aria-label="Salto inteligente (R)" aria-pressed="false" title="Activar salto inteligente (R)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 2.5 13.4 8.6 19.5 11 13.4 13.4 11 19.5 8.6 13.4 2.5 11 8.6 8.6zM19 3l.8 2.2L22 6l-2.2.8L19 9l-.8-2.2L16 6l2.2-.8zM19 14l1.1 2.9L23 18l-2.9 1.1L19 22l-1.1-2.9L15 18l2.9-1.1z"/></svg>
+    </button>
     <button class="icon-btn" id="rescanBtn" title="Reescanear carpetas"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
     <button class="me" id="statusBtn" type="button" title="Estado de LocalTube" aria-label="Estado de LocalTube">L</button>
   </div>

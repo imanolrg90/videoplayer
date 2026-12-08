@@ -7,7 +7,8 @@ LocalTube - un "YouTube" local para tus carpetas de vídeo.
 
 Cada subcarpeta de primer nivel dentro de una raíz es un "canal".
 Solo usa la librería estándar. Necesita ffmpeg/ffprobe para miniaturas,
-duraciones y reproducir formatos que el navegador no soporta (avi, wmv...).
+duraciones y convertir formatos que el navegador no soporta (por ejemplo,
+vid, mkv, flv, avi o wmv).
 La búsqueda usa el índice FTS5 de SQLite si está disponible y conserva LIKE como alternativa.
 """
 
@@ -34,6 +35,7 @@ from localtube_services.duplicate_actions import DuplicateActionsService
 from localtube_services.icons import IconService
 from localtube_services.recommendations import RecommendationService
 from localtube_services.catalog import CatalogService
+from localtube_services.playlists import PlaylistService
 from localtube_services.stats import StatsService
 from localtube_services.splits import SplitService
 from localtube_services.post import PostService
@@ -48,8 +50,12 @@ DB_PATH = DATA_DIR / "localtube.db"
 LEGACY_DB = BASE_DIR / "videos.db"
 
 DEFAULT_ROOTS = [r"F:\ORACLE\NET", r"D:\ORACLE\network"]
-VIDEO_EXT = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".ts", ".3gp"}
-ALWAYS_TRANSCODE = {".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".3gp"}
+VIDEO_EXT = {
+    ".3g2", ".3gp", ".asf", ".avi", ".divx", ".f4v", ".flv", ".m1v", ".m2t", ".m2ts",
+    ".m2v", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".mpe", ".mxf", ".mts",
+    ".nut", ".ogm", ".ogv", ".rm", ".rmvb", ".ts", ".vid", ".vob", ".webm", ".wmv", ".wtv",
+}
+ALWAYS_TRANSCODE = VIDEO_EXT - {".m4v", ".mov", ".mp4", ".webm"}
 CONTINUE_WATCHING_TTL = 3 * 24 * 60 * 60
 NO_CHANNEL = "(Sin canal)"
 ICO_BAK = "ico bak"
@@ -167,6 +173,14 @@ def init_db():
             video_id TEXT NOT NULL, channel TEXT NOT NULL,
             PRIMARY KEY(video_id, channel));
         CREATE INDEX IF NOT EXISTS ix_video_channels_channel ON video_channels(channel);
+        CREATE TABLE IF NOT EXISTS playlists(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            created_at REAL NOT NULL, revision INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS playlist_items(
+            playlist_id INTEGER NOT NULL, video_id TEXT NOT NULL, position INTEGER NOT NULL,
+            PRIMARY KEY(playlist_id, video_id));
+        CREATE INDEX IF NOT EXISTS ix_playlist_items_order ON playlist_items(playlist_id, position, video_id);
+        CREATE INDEX IF NOT EXISTS ix_playlist_items_video ON playlist_items(video_id);
         CREATE VIEW IF NOT EXISTS channel_memberships AS
             SELECT id AS video_id, channel FROM videos
             UNION
@@ -190,6 +204,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS smviews(path TEXT PRIMARY KEY, views INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS smlikes(path TEXT PRIMARY KEY, ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS cheer_types(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, pos INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS cheer_combos(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, types TEXT NOT NULL, pos INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS duplicate_files(
             file_id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
             size INTEGER NOT NULL, mtime REAL NOT NULL, sha256 TEXT NOT NULL,
@@ -216,6 +232,7 @@ def init_db():
         (3, "cheers", "type", "INTEGER"),
         (4, "cheer_types", "color", "TEXT"),
         (5, "state", "bits", "INTEGER DEFAULT 0"),
+        (6, "cheer_combos", "shortcut", "TEXT NOT NULL DEFAULT ''"),
     )
     version = c.execute("PRAGMA user_version").fetchone()[0]
     for migration_version, table, column, definition in migrations:
@@ -347,7 +364,9 @@ def _wait_until_idle():
         status["duplicate_phase"] = "Analizando archivos"
 
 
-DUPLICATE_WORKERS = max(1, int(os.environ.get('LOCALTUBE_DUP_WORKERS', '4')))
+DUPLICATE_WORKERS = int(os.environ.get('LOCALTUBE_DUP_WORKERS', '4'))
+if not 1 <= DUPLICATE_WORKERS <= 32:
+    raise ValueError("LOCALTUBE_DUP_WORKERS debe estar entre 1 y 32")
 
 
 DEEP_BITS = 24  # de 256 bits (el mismo ~9 % de margen que el análisis normal, pero con 4 veces más detalle)
@@ -405,6 +424,23 @@ _best_cache = {"at": 0.0, "scores": {}, "parts": {}}
 
 TOP_SQL = "((' '||v.title_l||' ') LIKE '% top %')"
 UNREV_SQL = "rwd(v.path)=0"
+HD_SQL = "(v.width>=1080 AND v.height>=1080)"
+UHD_SQL = "(v.width>=2160 AND v.height>=2160)"
+
+
+def resolution_sql(level):
+    if level == "4k":
+        return UHD_SQL
+    if level in ("1", True):
+        return HD_SQL
+    return ""
+
+
+def compatible_sql(enabled):
+    if enabled not in ("1", True):
+        return ""
+    extensions = sorted(VIDEO_EXT - ALWAYS_TRANSCODE)
+    return "(" + " OR ".join("lower(v.path) LIKE '%" + ext + "'" for ext in extensions) + ")"
 
 
 def to_recycle_bin(path):
@@ -461,6 +497,8 @@ thumb_worker = _library_service.thumb_worker
 _duplicate_scan_service = DuplicateScanService(_app)
 _duplicate_file_id = _duplicate_scan_service._duplicate_file_id
 _duplicate_kind = _duplicate_scan_service._duplicate_kind
+duplicate_workers = _duplicate_scan_service.duplicate_workers
+set_duplicate_workers = _duplicate_scan_service.set_duplicate_workers
 _walk_duplicate_media = _duplicate_scan_service._walk_duplicate_media
 _sha256_file = _duplicate_scan_service._sha256_file
 _image_dhash = _duplicate_scan_service._image_dhash
@@ -469,6 +507,7 @@ _path_is_within = _duplicate_scan_service._path_is_within
 scan_duplicate_pass = _duplicate_scan_service.scan_duplicate_pass
 _duplicate_folder_scan_worker = _duplicate_scan_service._duplicate_folder_scan_worker
 _auto_delete_identical_icons = _duplicate_scan_service._auto_delete_identical_icons
+_auto_delete_identical_videos = _duplicate_scan_service._auto_delete_identical_videos
 duplicate_worker = _duplicate_scan_service.duplicate_worker
 
 _duplicate_match_service = DuplicateMatchService(_app)
@@ -509,6 +548,7 @@ duplicate_hash = _duplicate_actions_service.duplicate_hash
 _find_exact_duplicate_survivor = _duplicate_actions_service._find_exact_duplicate_survivor
 _transfer_split_filename_marks = _duplicate_actions_service._transfer_split_filename_marks
 _merge_split_path_metadata = _duplicate_actions_service._merge_split_path_metadata
+_merge_video_logs = _duplicate_actions_service._merge_video_logs
 _merge_video_history = _duplicate_actions_service._merge_video_history
 duplicate_delete = _duplicate_actions_service.duplicate_delete
 _path_in_roots = _duplicate_actions_service._path_in_roots
@@ -547,9 +587,11 @@ _catalog_service = CatalogService(_app)
 _progress_expired = _catalog_service._progress_expired
 video_dict = _catalog_service.video_dict
 list_videos = _catalog_service.list_videos
+channel_best_moments = _catalog_service.channel_best_moments
 playlist_video_cards = _catalog_service.playlist_video_cards
 ct_sql = _catalog_service.ct_sql
 cheer_stats = _catalog_service.cheer_stats
+cheer_distribution = _catalog_service.cheer_distribution
 cheer_pick = _catalog_service.cheer_pick
 get_moments = _catalog_service.get_moments
 video_detail = _catalog_service.video_detail
@@ -559,9 +601,24 @@ _move_video_channels = _catalog_service._move_video_channels
 heat_list = _catalog_service.heat_list
 cheer_list = _catalog_service.cheer_list
 ctype_list = _catalog_service.ctype_list
+ccombo_list = _catalog_service.ccombo_list
 hype_list = _catalog_service.hype_list
 suggest = _catalog_service.suggest
 update_state = _catalog_service.update_state
+
+_playlist_service = PlaylistService(_app)
+saved_playlists = _playlist_service.saved_playlists
+saved_playlist = _playlist_service.saved_playlist
+create_saved_playlist = _playlist_service.create_saved_playlist
+rename_saved_playlist = _playlist_service.rename_saved_playlist
+delete_saved_playlist = _playlist_service.delete_saved_playlist
+add_saved_playlist_video = _playlist_service.add_saved_playlist_video
+add_saved_playlist_channel = _playlist_service.add_saved_playlist_channel
+remove_saved_playlist_video = _playlist_service.remove_saved_playlist_video
+move_saved_playlist_video = _playlist_service.move_saved_playlist_video
+_move_playlist_video = _playlist_service._move_playlist_video
+_remove_playlist_video = _playlist_service._remove_playlist_video
+_touch_playlist_videos = _playlist_service._touch_playlist_videos
 
 _stats_service = StatsService(_app)
 _root_of = _stats_service._root_of
@@ -573,6 +630,8 @@ _splits_service = SplitService(_app)
 split_dirs = _splits_service.split_dirs
 split_dirs_by_root = _splits_service.split_dirs_by_root
 split_folders = _splits_service.split_folders
+_split_folder_dirs = _splits_service._split_folder_dirs
+split_icons = _splits_service.split_icons
 toggle_hype_name = _splits_service.toggle_hype_name
 _split_forget = _splits_service._split_forget
 _split_scan = _splits_service._split_scan

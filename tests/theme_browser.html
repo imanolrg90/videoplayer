@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de temas</title></head>
+<body>
+<output id="result">Ejecutando</output>
+<script>
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+async function openApp() {
+  const frame = document.createElement("iframe");
+  frame.style.width = "800px";
+  frame.src = "/#/watch/b";
+  const ready = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  document.body.append(frame);
+  await ready;
+  return frame.contentWindow;
+}
+async function run() {
+  const { createSmartSeek } = await import("/player/smart-seek.js");
+  const heat = Array.from({ length: 100 }, (_, i) => i < 15 ? 0 : 1);
+  const duration = 600, startingZone = 90;
+  const explore = createSmartSeek();
+  check(explore(duration, 12, heat, 0).t < startingZone, "Sin descartes, debe priorizar un tramo no visto");
+  check(explore(duration, 24, heat, 1000).t < startingZone, "Un solo descarte no debe vetar toda la zona");
+  const redirected = explore(duration, 36, heat, 2000);
+  check(redirected.t >= startingZone && redirected.views === 1,
+    "Al descartar repetidamente el principio, debe explorar fuera aunque haya tramos sin ver al principio");
+  check(explore(duration, 36, heat, 130000).t < startingZone, "Un descarte antiguo no debe vetar la zona");
+  const unhurried = createSmartSeek();
+  unhurried(duration, 12, heat, 0);
+  unhurried(duration, 24, heat, 10000);
+  check(unhurried(duration, 36, heat, 20000).t < startingZone,
+    "Los saltos espaciados no deben interpretarse como descartes rápidos");
+  const originalRandom = Math.random;
+  const choose = values => {
+    let i = 0;
+    Math.random = () => values[i++];
+  };
+  const bins = Array(100).fill(0);
+  bins[33] = 1; bins[64] = 3; bins[90] = 1;
+  choose([0.1, 0, 0.5]);
+  check(Math.abs(createSmartSeek()(duration, 0, heat, 0, bins).t - 201) < 0.01,
+    "Debe poder elegir el primer momento frecuente");
+  choose([0.1, 0.3, 0.5]);
+  check(Math.abs(createSmartSeek()(duration, 0, heat, 0, bins).t - 387) < 0.01,
+    "Debe ponderar los momentos por sus Cheers");
+  choose([0.1, 0.99, 0.5]);
+  check(Math.abs(createSmartSeek()(duration, 0, heat, 0, bins).t - 543) < 0.01,
+    "Debe poder elegir otro momento frecuente");
+  choose([0.6, 0.999]);
+  const randomJump = createSmartSeek()(duration, 0, heat, 0, bins);
+  check(randomJump.kind === "random" && randomJump.t > 590,
+    "El salto aleatorio debe poder alcanzar incluso el final del vídeo");
+  choose([0.1]);
+  check(createSmartSeek()(duration, 12, heat, 0, Array(100).fill(0)).t < startingZone,
+    "Sin Cheers debe seguir explorando tramos poco vistos");
+  Math.random = originalRandom;
+
+  localStorage.removeItem("lt_theme");
+  localStorage.removeItem("lt_timeline_pinned");
+  localStorage.removeItem("lt_smart_seek");
+  const win = await openApp(), doc = win.document;
+  const video = await waitFor(() => doc.querySelector("#vid"), "reproductor");
+  const activeTheme = target => target.document.documentElement.dataset.theme;
+  const button = doc.querySelector("#themeBtn");
+  const darkBackground = win.getComputedStyle(doc.body).backgroundColor;
+  check(activeTheme(win) === "dark" && button.getAttribute("aria-pressed") === "false", "El tema inicial no es oscuro");
+  await video.play();
+  video.currentTime = 27;
+  button.click();
+  check(activeTheme(win) === "light" && button.getAttribute("aria-pressed") === "true", "No se activó el tema claro");
+  check(win.getComputedStyle(doc.documentElement).colorScheme === "light", "Los controles nativos no usan el tema claro");
+  check(win.getComputedStyle(doc.body).backgroundColor === "rgb(246, 247, 250)" &&
+    win.getComputedStyle(doc.querySelector("#searchInput")).backgroundColor === "rgb(255, 255, 255)",
+    "No se aplicó la paleta clara");
+  check(win.getComputedStyle(doc.querySelector(".player")).backgroundColor === "rgb(0, 0, 0)", "Cambió el fondo del vídeo");
+  check(win.document.querySelector("#vid") === video && video.currentTime === 27 && !video.paused,
+    "El cambio de tema interrumpió la reproducción");
+
+  const pin = doc.querySelector("#timelinePinBtn"), player = doc.querySelector("#player");
+  const ctrl = doc.querySelector(".ctrl"), bar = doc.querySelector("#bar"), controls = doc.querySelector(".crow");
+  const style = el => win.getComputedStyle(el);
+  check(pin.previousElementSibling === button && pin.getAttribute("aria-pressed") === "false",
+    "La chincheta debe aparecer junto al tema y empezar desactivada");
+  player.dispatchEvent(new win.MouseEvent("mouseleave"));
+  await waitFor(() => style(ctrl).opacity === "0", "ocultación automática");
+  pin.click();
+  await waitFor(() => style(ctrl).opacity === "1", "línea de tiempo anclada");
+  check(pin.getAttribute("aria-pressed") === "true" && style(bar).pointerEvents === "auto" &&
+    style(controls).visibility === "hidden", "La línea anclada debe ser utilizable y dejar ocultos los demás controles");
+  check(doc.querySelector("#vid") === video && video.currentTime === 27 && !video.paused,
+    "Anclar la línea de tiempo interrumpió la reproducción");
+
+  const smart = doc.querySelector("#smartSeekBtn");
+  const pressR = (key = "r", repeat = false) => video.dispatchEvent(new win.KeyboardEvent("keydown", { key, repeat, bubbles: true }));
+  check(smart.previousElementSibling === pin && smart.getAttribute("aria-pressed") === "false",
+    "El salto inteligente debe aparecer junto a la chincheta y empezar desactivado");
+  video.pause();
+  win.Math.random = () => 0.5;
+  pressR();
+  check(video.currentTime === 58, "R no conserva el salto aleatorio con el modo desactivado");
+  smart.click();
+  video.currentTime = 0;
+  win.Math.random = () => 0.9;
+  pressR("R");
+  await waitFor(() => Math.abs(video.currentTime - 78.6) < 0.01, "primer salto inteligente");
+  check(smart.getAttribute("aria-pressed") === "true" && Math.abs(video.currentTime - 78.6) < 0.01,
+    "R debe elegir un tramo sin reproducciones en vez de un Cheer o un momento marcado");
+  check(doc.querySelector("#toast").textContent.includes("sin reproducciones registradas"),
+    "R debe indicar cuándo no hay reproducciones registradas");
+  const beforeRepeat = video.currentTime;
+  pressR("r", true);
+  check(video.currentTime === beforeRepeat, "Mantener R pulsada no debe contar como varios descartes");
+  pressR();
+  check(Math.abs(video.currentTime - 18.6) < 0.01, "R debe ir al otro tramo sin reproducciones");
+  pressR();
+  check(Math.abs(video.currentTime - 48.6) < 0.01, "R debe elegir el tramo menos visto antes de repetir");
+  check(doc.querySelector("#toast").textContent.includes("Tramo poco visto"),
+    "R debe diferenciar los tramos poco vistos de los que no tienen reproducciones");
+  video.currentTime = 0;
+  win.Math.random = () => 0.1;
+  pressR();
+  check(video.currentTime >= 60 && video.currentTime < 61.2 &&
+    doc.querySelector("#toast").textContent.includes("Zona frecuente de Cheers"),
+    "R debe usar el porcentaje de Cheers de otros vídeos");
+  win.Math.random = () => 0.6;
+  pressR();
+  check(video.currentTime === 72 && doc.querySelector("#toast").textContent.includes("Salto aleatorio"),
+    "R también debe permitir saltos aleatorios");
+
+  const other = await openApp();
+  check(activeTheme(other) === "light", "No se recuperó la preferencia al abrir LocalTube");
+  check(other.document.querySelector("#timelinePinBtn").getAttribute("aria-pressed") === "true",
+    "No se recuperó el anclaje al abrir LocalTube");
+  check(other.document.querySelector("#smartSeekBtn").getAttribute("aria-pressed") === "true",
+    "No se guardó el modo inteligente");
+  smart.click();
+  win.Math.random = () => 0.5;
+  pressR();
+  check(video.currentTime === 58, "Desactivar el modo inteligente debe restaurar el salto aleatorio");
+  await waitFor(() => other.document.querySelector("#smartSeekBtn").getAttribute("aria-pressed") === "false",
+    "sincronización del salto inteligente");
+  pin.click();
+  await waitFor(() => style(ctrl).opacity === "0" &&
+    other.document.querySelector("#timelinePinBtn").getAttribute("aria-pressed") === "false", "desanclaje de la línea");
+  player.dispatchEvent(new win.Event("pointermove"));
+  await waitFor(() => style(ctrl).opacity === "1" && style(controls).visibility === "visible", "controles al mover el puntero");
+  button.click();
+  await waitFor(() => activeTheme(other) === "dark", "sincronización del tema");
+  check(win.getComputedStyle(doc.body).backgroundColor === darkBackground && localStorage.getItem("lt_theme") === "dark",
+    "No se restauró o guardó la paleta oscura");
+}
+async function report(status, message) {
+  document.querySelector("#result").textContent = message;
+  try {
+    await fetch("/__browser_result?" + new URLSearchParams({ status, message }));
+  } finally {
+    window.close();
+  }
+}
+run().then(
+  () => report("passed", "Prueba superada"),
+  error => report("failed", error.stack || String(error)),
+);
+</script>
+</body>
+</html>

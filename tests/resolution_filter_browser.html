@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba del filtro de resolución</title></head>
+<body>
+<output id="result">Ejecutando</output>
+<script>
+"use strict";
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description, timeout = 7000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+const cards = doc => [...doc.querySelectorAll("#view .card")].map(card => card.dataset.id).sort();
+const same = (actual, expected) => JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
+const playlist = win => JSON.parse(win.sessionStorage.lt_pl || "null");
+const videoId = win => win.location.hash.split("/watch/")[1]?.split("?")[0];
+
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:1280px;height:900px";
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  let doc = win.document;
+  await waitFor(() => doc.querySelector(".chips"), "inicio");
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  const errors = [];
+  win.addEventListener("error", event => errors.push(event.message));
+  win.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+  const requests = [];
+  const observe = () => {
+    const original = win.fetch.bind(win);
+    win.fetch = (url, options) => {
+      if (typeof url === "string") requests.push({ url, body: options?.body });
+      return original(url, options);
+    };
+  };
+  observe();
+  let hd = doc.querySelector("#hdMode");
+  check(hd && !hd.checked && hd.getAttribute("aria-label").includes("1080p"), "Falta el check accesible");
+
+  win.location.hash = "#/channel/visible";
+  await waitFor(() => same(cards(doc), ["a", "b", "c", "d", "u", "w"]), "canal sin filtro");
+  hd.closest("label").click();
+  check(hd.checked && win.localStorage.lt_hd === "1", "El check no activó la preferencia");
+  await waitFor(() => same(cards(doc), ["b", "c", "d"]), "vídeos 1080p del canal");
+
+  const top = doc.querySelector("#topMode");
+  top.closest("label").click();
+  await waitFor(() => same(cards(doc), ["b"]), "combinación con TOP");
+  top.closest("label").click();
+  await waitFor(() => same(cards(doc), ["b", "c", "d"]), "desactivar TOP");
+
+  hd.closest("label").click();
+  check(hd.checked && win.localStorage.lt_hd === "4k" &&
+    hd.getAttribute("aria-label").includes("4K") &&
+    hd.closest("label").querySelector("span").textContent === "4K+" &&
+    hd.closest("label").querySelector("svg text").textContent === "4K",
+    "El segundo clic no activó 4K de forma visible y accesible");
+  await waitFor(() => same(cards(doc), ["c", "d"]), "vídeos 4K del canal");
+  top.closest("label").click();
+  await waitFor(() => !cards(doc).length && doc.querySelector("#view .empty"), "4K combinado con TOP");
+  top.closest("label").click();
+  await waitFor(() => same(cards(doc), ["c", "d"]), "quitar TOP con 4K");
+  hd.closest("label").click();
+  check(!hd.checked && win.localStorage.lt_hd === "0", "El tercer clic no quitó el filtro");
+  await waitFor(() => same(cards(doc), ["a", "b", "c", "d", "u", "w"]), "canal sin filtro de nuevo");
+  hd.closest("label").click();
+  await waitFor(() => same(cards(doc), ["b", "c", "d"]), "volver a 1080p");
+
+  for (const width of [1280, 1024, 801]) {
+    frame.style.width = width + "px";
+    await sleep(50);
+    const left = doc.querySelector(".top .left").getBoundingClientRect();
+    const search = doc.querySelector(".search").getBoundingClientRect();
+    const right = doc.querySelector(".top .right").getBoundingClientRect();
+    check(left.right <= search.left + 1 && search.right <= right.left + 1 && right.right <= win.innerWidth,
+      "Los controles de la cabecera se solapan a " + width + "px");
+  }
+  for (const width of [375, 320]) {
+    frame.style.width = width + "px";
+    await sleep(50);
+    const header = doc.querySelector(".top").getBoundingClientRect();
+    const label = hd.closest("label").getBoundingClientRect();
+    const filters = doc.querySelector(".top-filters").getBoundingClientRect();
+    check(label.left >= filters.left && label.right <= filters.right && label.bottom <= header.bottom,
+      "El check 1080p no es visible a " + width + "px: " + JSON.stringify({ label, filters, header }));
+  }
+  doc.querySelector("#ctBtn").click();
+  await waitFor(() => !doc.querySelector("#ctPop").hidden, "menú de Cheers");
+  const popup = doc.querySelector("#ctPop").getBoundingClientRect();
+  check(popup.left >= 0 && popup.right <= win.innerWidth + 1, "El menú de Cheers sale de la pantalla");
+  doc.querySelector("#ctBtn").click();
+  frame.style.width = "1280px";
+
+  await new Promise(resolve => {
+    frame.addEventListener("load", resolve, { once: true });
+    win.location.reload();
+  });
+  doc = win.document;
+  await waitFor(() => doc.querySelector("#hdMode")?.checked && same(cards(doc), ["b", "c", "d"]),
+    "preferencia tras recargar");
+  hd = doc.querySelector("#hdMode");
+  observe();
+  doc.querySelector("#playAll").click();
+  await waitFor(() => videoId(win) && doc.querySelector("#vid"), "reproducción del canal");
+  check(same(playlist(win).items.map(item => item.id), ["b", "c", "d"]),
+    "Reproducir todo incluye vídeos de baja resolución");
+  win.localStorage.lt_csec = "2";
+  win.localStorage.lt_cauto = "1";
+  const cheer = await waitFor(() => requests.find(request => request.url.startsWith("/api/cheerpick")),
+    "selección automática de Cheers");
+  win.localStorage.lt_cauto = "0";
+  check(JSON.parse(cheer.body).hd === "1", "El filtro no se envió al cambio automático");
+
+  win.location.hash = "#/watch/a";
+  await waitFor(() => videoId(win) === "a" && doc.querySelector("#vid") &&
+    doc.querySelectorAll("#relList .rel").length, "recomendaciones del vídeo");
+  check([...doc.querySelectorAll("#relList .rel")].every(row => ["b", "c", "d", "split-hd"].includes(row.dataset.id)),
+    "Las recomendaciones contienen vídeos de baja resolución");
+
+  win.location.hash = "#/random?mode=pure";
+  await waitFor(() => win.location.hash.includes("random=pure") && doc.querySelector("#vid"),
+    "vídeo aleatorio");
+  check(["b", "c", "d", "split-hd"].includes(videoId(win)), "El aleatorio ignoró la resolución");
+  check(requests.some(request => request.url.startsWith("/api/random-video?") &&
+    new URL(request.url, win.location.origin).searchParams.get("hd") === "1"),
+    "El filtro no se envió al vídeo aleatorio");
+
+  const lists = (await fetch("/api/playlists").then(response => response.json())).items;
+  const list = lists.find(item => item.name === "Resolución");
+  const hdList = lists.find(item => item.name === "Solo 1080p");
+  check(list && hdList, "Faltan las listas de prueba");
+  win.location.hash = "#/playlists/" + list.id;
+  await waitFor(() => same(cards(doc), ["b", "c"]), "lista filtrada");
+  check(doc.querySelector("#playlistSummary").textContent.includes("2 de 5 vídeos") &&
+    [...doc.querySelectorAll("#playlistEntries [data-move]")].every(button => button.disabled),
+    "La lista no explica el filtro o permite ordenar elementos ocultos");
+  doc.querySelector("#playlistPlay").click();
+  await waitFor(() => win.location.hash.includes("pl=1") && doc.querySelector("#vid"), "reproducción de la lista");
+  check(playlist(win).items.map(item => item.id).join(",") === "b,c", "La lista filtrada cambió de orden");
+
+  win.location.hash = "#/playlists/" + list.id;
+  await waitFor(() => same(cards(doc), ["b", "c"]), "volver a la lista");
+  hd.closest("label").click();
+  await waitFor(() => same(cards(doc), ["c"]), "lista en 4K");
+  check(doc.querySelector("#playlistSummary").textContent.includes("1 de 5 vídeos") &&
+    doc.querySelector("#playlistSummary").textContent.includes("4K+") &&
+    [...doc.querySelectorAll("#playlistEntries [data-move]")].every(button => button.disabled),
+    "La lista no muestra el modo 4K o permite ordenar elementos ocultos");
+  win.location.hash = "#/playlists/" + hdList.id;
+  await waitFor(() => doc.querySelector("#playlistEntries .empty")?.textContent.includes("4K"),
+    "aviso de lista sin vídeos 4K");
+  win.location.hash = "#/playlists/" + list.id;
+  await waitFor(() => same(cards(doc), ["c"]), "volver a la lista 4K");
+  for (const width of [801, 375, 320]) {
+    frame.style.width = width + "px";
+    await sleep(50);
+    const label = hd.closest("label").getBoundingClientRect();
+    const filters = doc.querySelector(".top-filters").getBoundingClientRect();
+    check(label.left >= filters.left && label.right <= filters.right &&
+      hd.closest("label").querySelector("svg text").textContent === "4K",
+      "El control 4K no es visible a " + width + "px");
+  }
+  frame.style.width = "1280px";
+  await new Promise(resolve => {
+    frame.addEventListener("load", resolve, { once: true });
+    win.location.reload();
+  });
+  doc = win.document;
+  await waitFor(() => doc.querySelector("#hdMode")?.checked &&
+    win.localStorage.lt_hd === "4k" && same(cards(doc), ["c"]), "4K tras recargar");
+  hd = doc.querySelector("#hdMode");
+  check(hd.closest("label").querySelector("span").textContent === "4K+",
+    "El control no restauró la etiqueta 4K");
+  observe();
+  doc.querySelector("#playlistPlay").click();
+  await waitFor(() => videoId(win) === "c" && doc.querySelector("#vid"), "reproducción de la lista 4K");
+  check(playlist(win).items.map(item => item.id).join(",") === "c", "La cola 4K incluye vídeos 1080p");
+  const first4kRequest = requests.length;
+  win.localStorage.lt_csec = "2";
+  win.localStorage.lt_cauto = "1";
+  const cheer4k = await waitFor(() => requests.slice(first4kRequest)
+    .find(request => request.url.startsWith("/api/cheerpick")), "selección automática de Cheers 4K");
+  win.localStorage.lt_cauto = "0";
+  check(JSON.parse(cheer4k.body).hd === "4k", "El cambio automático no recibió el filtro 4K");
+
+  win.location.hash = "#/watch/a";
+  await waitFor(() => videoId(win) === "a" && doc.querySelector("#vid") &&
+    doc.querySelectorAll("#relList .rel").length, "recomendaciones 4K");
+  check([...doc.querySelectorAll("#relList .rel")].every(row => ["c", "d", "split-hd"].includes(row.dataset.id)),
+    "Las recomendaciones 4K contienen vídeos de menor resolución");
+  win.location.hash = "#/channel/visible";
+  await waitFor(() => same(cards(doc), ["c", "d"]), "canal en 4K");
+  doc.querySelector("#playAll").click();
+  await waitFor(() => ["c", "d"].includes(videoId(win)) && doc.querySelector("#vid"), "reproducir canal 4K");
+  check(same(playlist(win).items.map(item => item.id), ["c", "d"]),
+    "Reproducir todo incluye vídeos que no son 4K");
+  win.location.hash = "#/random?mode=pure";
+  await waitFor(() => win.location.hash.includes("random=pure") && doc.querySelector("#vid"), "aleatorio 4K");
+  check(["c", "d", "split-hd"].includes(videoId(win)), "El aleatorio ignoró el filtro 4K");
+  check(requests.some(request => request.url.startsWith("/api/random-video?") &&
+    new URL(request.url, win.location.origin).searchParams.get("hd") === "4k"),
+    "El filtro 4K no se envió al vídeo aleatorio");
+
+  win.location.hash = "#/splits";
+  await waitFor(() => doc.querySelector(".splabel")?.textContent.includes("split-hd_rwd.mp4"), "split 4K");
+  check(doc.querySelector(".spcnt").textContent.includes("1/1") &&
+    doc.querySelector(".sphead small").textContent.includes("4K+"), "Splits no aplica o no muestra 4K");
+  check(requests.some(request => request.url.startsWith("/api/splitmedia?") &&
+    new URL(request.url, win.location.origin).searchParams.get("hd") === "4k"),
+    "El filtro 4K no se envió a Splits");
+
+  win.location.hash = "#/playlists/" + list.id;
+  await waitFor(() => same(cards(doc), ["c"]), "volver a la lista 4K");
+  hd.closest("label").click();
+  await waitFor(() => doc.querySelectorAll(".playlist-entry").length === 5 &&
+    same(cards(doc), ["a", "b", "c", "u"]), "restaurar la lista completa");
+  check(!hd.checked && win.localStorage.lt_hd === "0" && doc.querySelector(".playlist-missing") &&
+    [...doc.querySelectorAll("#playlistEntries [data-move]")].some(button => !button.disabled),
+    "Se perdieron entradas o controles al desactivar el filtro");
+  doc.querySelector("#playlistPlay").click();
+  await waitFor(() => videoId(win) === "a" && doc.querySelector("#vid"), "reproducción de la lista completa");
+  hd.closest("label").click();
+  check(doc.querySelector("#toast").textContent.includes("La lista actual no cambia"),
+    "No se avisó de que la lista en reproducción se conserva");
+  await waitFor(() => doc.querySelector("#vid"), "continuación de la lista");
+  check(playlist(win).items.map(item => item.id).join(",") === "a,b,u,c",
+    "Se alteró una lista que ya se estaba reproduciendo");
+  hd.closest("label").click();
+  check(win.localStorage.lt_hd === "4k" && doc.querySelector("#toast").textContent.includes("La lista actual no cambia") &&
+    playlist(win).items.map(item => item.id).join(",") === "a,b,u,c",
+    "Al cambiar a 4K no se conservó la lista que ya se estaba reproduciendo");
+  hd.closest("label").click();
+  hd.closest("label").click();
+  win.location.hash = "#/playlists/" + list.id;
+  await waitFor(() => same(cards(doc), ["b", "c"]), "volver a la lista filtrada");
+
+  win.location.hash = "#/splits";
+  await waitFor(() => doc.querySelector(".splabel")?.textContent.includes("split-hd_rwd.mp4"), "split 1080p");
+  check(doc.querySelector(".spcnt").textContent.includes("1/1"), "Splits incluye fotos o vídeos de baja resolución");
+  check(requests.some(request => request.url.startsWith("/api/splitmedia?") &&
+    new URL(request.url, win.location.origin).searchParams.get("hd") === "1"),
+    "El filtro no se envió a Splits");
+  const originalFetch = win.fetch.bind(win);
+  win.fetch = (url, options) => typeof url === "string" && url.startsWith("/api/videos?")
+    ? Promise.resolve(new win.Response(JSON.stringify({ items: [], total: 0 }), {
+      headers: { "Content-Type": "application/json" },
+    }))
+    : originalFetch(url, options);
+  win.location.hash = "#/";
+  await waitFor(() => doc.querySelector("#view .empty")?.textContent.includes("1080p"),
+    "aviso cuando no hay vídeos de alta resolución");
+  hd.closest("label").click();
+  await waitFor(() => doc.querySelector("#view .empty")?.textContent.includes("4K"),
+    "aviso cuando no hay vídeos 4K");
+  check(!errors.length, "Errores de interfaz: " + errors.join("; "));
+}
+
+async function report(status, message) {
+  document.querySelector("#result").textContent = message;
+  try {
+    await fetch("/__browser_result?" + new URLSearchParams({ status, message }));
+  } finally {
+    window.close();
+  }
+}
+run().then(
+  () => report("passed", "Prueba superada"),
+  error => report("failed", error.stack || String(error)),
+);
+</script>
+</body>
+</html>

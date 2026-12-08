@@ -1,9 +1,9 @@
 export function renderWatchMarkup({ v, chan, auto0, randomMode, randomSelection, date, rel, rsort0, RSORTS, ico, esc, enc, avStyle, ini, avImg, plural, subBtn, isTop, hideBtn, fmtViews, fmtWatch, fmtSize, relCard }) {
   return `<div class="watch-wrap"><div class="watch-main">
-    <div class="watch-toolbar"><button class="btn" id="bMulti" aria-pressed="false" title="Dos vídeos de la misma lista, con volumen independiente">${ico("theater")} Multisplit · 2 vídeos</button></div>
+    <div class="watch-toolbar"><div class="cheer-quick" id="cheerQuick" aria-label="Añadir Cheer con tipo en este segundo"></div><button class="btn" id="bMulti" aria-pressed="false" title="Dos vídeos de la misma lista, con volumen independiente">${ico("theater")} Multisplit · 2 vídeos</button></div>
     <div class="watch-videos" id="watchVideos"><div class="primary-panel"><div class="player" id="player"><video id="vid" playsinline preload="auto"></video>
       <div class="ptitle">${esc(v.title)}</div><div class="flash" id="flash"></div><div class="spin" id="spin"></div><div class="endcard" id="endcard"></div>
-      <div class="ctrl"><div class="bar" id="bar"><div class="track"><div class="buf" id="buf"></div><div class="played" id="played"></div></div><div class="mont" id="mont"></div><div class="ticks" id="ticks"></div><div class="knob" id="knob"></div><div class="tip" id="tip"></div></div>
+      <div class="ctrl"><div class="bar" id="bar"><div class="track"><div class="buf" id="buf"></div><div class="played" id="played"></div></div><div class="mont" id="mont"></div><div class="ticks" id="ticks"></div><div class="knob" id="knob"></div><div class="tip" id="tip" hidden><img alt="" hidden><span></span></div></div>
         <div class="crow"><button id="bPlay" title="Reproducir (k)"></button><button id="bNext" title="Siguiente (Shift+N)">${ico("next")}</button>
           <div class="vol"><button id="bMute" title="Silenciar (m)"></button><input type="range" id="vol" min="0" max="1" step="0.02"></div><span class="time" id="time">0:00 / 0:00</span><span class="sp"></span>
           <button class="sw" id="bAuto" title="Reproducción automática"><div class="switch ${auto0 ? "on" : ""}" id="sw"></div></button>
@@ -17,6 +17,7 @@ export function renderWatchMarkup({ v, chan, auto0, randomMode, randomSelection,
         <button class="btn cheer" id="bCheer" title="Cheers en este segundo (C)" aria-label="Cheers">${ico("cheer")}<b id="cheerN"></b></button>
         <div class="pill"><button id="bLike" class="${v.liked > 0 ? "on" : ""}">${ico("like")}<span>${v.liked > 1 ? "×" + v.liked : ""}</span></button><button id="bDis" class="dn ${v.liked === -1 ? "on" : ""}" title="${v.liked > 0 ? "Quitar un me gusta" : "No me gusta"}">${ico("like")}</button></div>
         <button class="btn ${v.later ? "on" : ""}" id="bLater" title="Guardar para ver más tarde">${ico("save")}</button>
+        <button class="btn" id="bPlaylist" data-playlist-video="${esc(v.id)}" title="Añadir a una lista" aria-label="Añadir a una lista">${ico("save")} Lista</button>
         <button class="btn" id="bShare" title="Copiar enlace">${ico("share")}</button>
         <button class="btn" id="bCapture" title="Selecciona una zona del fotograma y guárdala como .ico en la carpeta del vídeo (será imagen del canal)" aria-label="Capturar icono">${ico("camera")}</button>
         <button class="btn" id="bMove" title="Mover el v\u00eddeo a otra carpeta" aria-label="Mover">${ico("folder")}</button>

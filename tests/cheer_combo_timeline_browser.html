@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de combos en el timeline</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow, doc = win.document;
+  win.location.hash = "#/watch/b";
+  const label = await waitFor(() => doc.querySelector("#ticks .combo-cl"), "nombre del combo en el timeline");
+  const ticks = doc.querySelector("#ticks");
+  const style = el => win.getComputedStyle(el);
+  const singles = [...ticks.querySelectorAll(".cl:not(.combo-cl)")];
+  const combos = [...ticks.querySelectorAll(".combo-cl")];
+  check(combos.length === 2 && combos[1].textContent === "permamana",
+    "Un grupo sin coincidencia completa debe concatenar sus nombres en orden cronológico");
+  check(style(combos[1]).color === "rgb(204, 51, 17)", "El combo automático no usa el color del primer Cheer");
+  check(doc.querySelectorAll("#cheerQuick [data-combo]").length === 2,
+    "El combo automático no debe añadirse a los combos guardados");
+  check(label.textContent === "Dueto", "La etiqueta debe contener solo el nombre del combo");
+  check(style(label).color === "rgb(255, 0, 85)", "El combo no usa el color del primer Cheer");
+  check(singles.map(el => el.textContent).join(",") === "Suelto,Suelto,ana",
+    "Los Cheers fuera de la ventana deben conservar su etiqueta individual");
+  const [near, far] = singles;
+  check(style(label).bottom === style(far).bottom, "El combo está a una altura distinta a los Cheers");
+  check(ticks.querySelectorAll("i.ch").length === 8, "No se conservaron todas las marcas");
+  ticks.style.width = "480px";
+  await waitFor(() => style(far).visibility === "visible", "etiqueta sin solapamiento");
+  check(style(near).visibility === "hidden" && style(label).visibility === "visible",
+    "La etiqueta del combo no tiene prioridad");
+  ticks.style.width = "120px";
+  await waitFor(() => style(far).visibility === "hidden", "solapamiento al estrechar la línea");
+  ticks.style.width = "480px";
+  await waitFor(() => style(far).visibility === "visible", "etiqueta recuperada al ensanchar la línea");
+}
+async function report(status, message) {
+  output.dataset.status = status;
+  output.textContent = message;
+  try {
+    await fetch("/__browser_result?" + new URLSearchParams({ status, message }));
+  } finally {
+    window.close();
+  }
+}
+run().then(
+  () => report("passed", "Prueba superada"),
+  error => report("failed", error.stack || String(error)),
+);
+</script>
+</body>
+</html>

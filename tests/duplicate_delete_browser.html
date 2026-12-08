@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de borrado rápido de repetidos</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description, timeout = 7000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow, doc = win.document;
+  const errors = [];
+  win.addEventListener("error", event => errors.push(event.message));
+  win.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+  win.confirm = () => { throw new Error("No debe pedir confirmación"); };
+  win.location.hash = "#/duplicates";
+
+  const button = await waitFor(() => doc.querySelector("#dupGroups [data-dupdel]"), "repetido");
+  const fileId = button.dataset.dupdel;
+  const started = performance.now();
+  button.click();
+  await waitFor(() => doc.querySelector("#toast")?.textContent.includes("Enviando archivo"),
+    "confirmación inmediata");
+  await sleep(100);
+  check(![...doc.querySelectorAll("#dupGroups .dup-file")]
+    .some(file => file.dataset.dupId === fileId), "El archivo no desapareció inmediatamente");
+  check(performance.now() - started < 500, "La interfaz esperó al borrado antes de actualizar la lista");
+  await waitFor(() => doc.querySelector("#toast")?.textContent.includes("Archivo a la papelera"),
+    "resultado del borrado", 7000);
+  check(errors.length === 0, errors.join("; "));
+}
+
+run().then(() => {
+  output.dataset.status = "passed";
+  output.textContent = "passed";
+}).catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || error.message;
+}).finally(() => {
+  fetch("/__browser_result?status=" + encodeURIComponent(output.dataset.status) +
+    "&message=" + encodeURIComponent(output.textContent));
+});
+</script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,6 +118,56 @@ class DuplicateRescanFolderTests(unittest.TestCase):
 
         self.assertEqual([(f["path"], f["count"]) for f in folders],
                          [(str(self.root / "canal"), 2), (str(self.root / "otro"), 1)])
+
+    def test_worker_setting_is_validated_persisted_and_used_on_next_scan(self):
+        with patch.object(localtube, "DUPLICATE_WORKERS", 4):
+            self.assertEqual(localtube.duplicate_workers(), 4)
+            for value in (0, 33, -1, 1.5, True, "4", None):
+                with self.subTest(value=value):
+                    self.assertFalse(localtube.handle_post("/api/duplicate-workers", {"workers": value})["ok"])
+                    self.assertEqual(localtube.duplicate_workers(), 4)
+            for value in (1, 32):
+                self.assertTrue(localtube.handle_post("/api/duplicate-workers", {"workers": value})["ok"])
+                self.assertEqual(localtube.duplicate_workers(), value)
+            self.assertTrue(localtube.handle_post("/api/duplicate-workers", {"workers": 2})["ok"])
+            self.c.close()
+            localtube._local.conn = None
+            self.c = localtube.db()
+            self.addCleanup(self.c.close)
+            self.assertEqual(localtube.duplicate_workers(), 2)
+            with patch("localtube_services.duplicate_scan.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool, \
+                    patch.object(localtube, "is_video_playing", return_value=False):
+                self.assertTrue(localtube.scan_duplicate_pass())
+            self.assertEqual(pool.call_args.kwargs["max_workers"], 2)
+
+    def test_fragment_cache_from_previous_algorithm_is_recomputed(self):
+        cache = self.root / "fragments.json"
+        cache.write_text(json.dumps({"key": [0, 0, 0], "groups": []}), encoding="utf-8")
+        with patch.object(localtube, "FRAGMENT_FILE", cache), \
+                patch.object(localtube, "FFMPEG", "ffmpeg"), \
+                patch.object(localtube, "is_video_playing", return_value=False), \
+                patch.dict(localtube.status, {"duplicate_scanning": False}), \
+                patch.dict(localtube.fragment_state, {"loaded": False, "computing": False, "ids": None,
+                                                       "key": None, "done_at": 0}), \
+                patch("localtube_services.duplicate_match.threading.Thread") as thread:
+            localtube._ensure_video_fragments()
+            thread.assert_called_once()
+            thread.return_value.start.assert_called_once()
+
+    def test_worker_change_during_scan_applies_on_next_pass(self):
+        localtube.set_duplicate_workers(2)
+
+        def find_files(_root):
+            localtube.set_duplicate_workers(5)
+            return iter(())
+
+        with patch.object(localtube, "_walk_duplicate_media", side_effect=find_files), \
+                patch.object(localtube, "is_video_playing", return_value=False), \
+                patch("localtube_services.duplicate_scan.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
+            self.assertTrue(localtube.scan_duplicate_pass())
+            self.assertEqual(pool.call_args.kwargs["max_workers"], 2)
+            self.assertTrue(localtube.scan_duplicate_pass())
+            self.assertEqual(pool.call_args.kwargs["max_workers"], 5)
 
 
 if __name__ == "__main__":

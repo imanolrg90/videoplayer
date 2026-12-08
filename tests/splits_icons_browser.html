@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Splits: iconos</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  for (let i = 0; i < 300; i++) {
+    const result = fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  const ready = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  document.body.append(frame);
+  await ready;
+  const win = frame.contentWindow, doc = win.document;
+  await waitFor(() => doc.querySelector(".chips"), "inicio de LocalTube");
+  const errors = [], iconErrors = [];
+  win.addEventListener("error", event => errors.push(event.message));
+  win.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+  const originalError = win.console.error.bind(win.console);
+  win.console.error = (...args) => { iconErrors.push(args.join(" ")); originalError(...args); };
+  const fetch = win.fetch.bind(win);
+  let reportScanError = true, oldServer = false;
+  win.fetch = async (url, options) => {
+    const response = await fetch(url, options);
+    if ((reportScanError || oldServer) && typeof url === "string" && url.startsWith("/api/splitmedia?")) {
+      reportScanError = false;
+      const data = await response.json();
+      if (oldServer) { delete data.icons; delete data.icon_errors; }
+      else data.icon_errors.push("carpeta de prueba: sin permiso");
+      return new win.Response(JSON.stringify(data), {
+        status: response.status, headers: { "Content-Type": "application/json" },
+      });
+    }
+    return response;
+  };
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  win.location.hash = "#/splits";
+  const label = cell => cell.querySelector(".splabel")?.textContent || "";
+  const visibleIcon = cell => {
+    const icon = cell.querySelector(".spicon");
+    return icon && !icon.hidden && icon.complete && icon.naturalWidth ? icon : null;
+  };
+  const iconPath = icon => decodeURIComponent(icon.getAttribute("src"));
+  const cells = await waitFor(() => {
+    const found = [...doc.querySelectorAll(".spcell")];
+    return found.length === 3 && found.every(cell => label(cell)) ? found : null;
+  }, "tres splits con contenido");
+  const firstIcon = await waitFor(() => visibleIcon(cells[0]), "icono de vídeo");
+  const secondIcon = await waitFor(() => visibleIcon(cells[1]), "icono de foto");
+  check(doc.querySelector("#toast")?.textContent.includes("carpeta de prueba: sin permiso"),
+    "No se notificó el error al leer los iconos");
+  check(iconPath(firstIcon).includes("/uno & ñ/photos/"), "Icono de la carpeta equivocada");
+  check(iconPath(secondIcon).endsWith("/dos/Fotos/b-valido.ico"), "No se usó el icono válido de fotos");
+  check(!visibleIcon(cells[2]) && cells[2].querySelector(".spicon").hidden,
+    "Una carpeta sin icono muestra el icono anterior");
+  const cellRect = cells[0].getBoundingClientRect(), iconRect = firstIcon.getBoundingClientRect();
+  const timelineRect = cells[0].querySelector(".sptl").getBoundingClientRect();
+  check(iconRect.left >= cellRect.left && iconRect.left - cellRect.left <= 12,
+    "El icono no está en el lado izquierdo");
+  check(iconRect.bottom <= timelineRect.top && timelineRect.top - iconRect.bottom <= 12,
+    "El icono de vídeo tapa la barra de progreso o no está abajo");
+  const pointerEvents = win.getComputedStyle(firstIcon).pointerEvents;
+  check(pointerEvents === "none", "El icono intercepta los controles: " +
+    JSON.stringify({ pointerEvents, connected: firstIcon.isConnected, className: firstIcon.className }));
+  check(parseFloat(win.getComputedStyle(cells[0].querySelector(".splabel")).paddingLeft) > 12,
+    "El nombre del archivo se superpone al icono");
+  cells[0].click();
+  check(cells[0].classList.contains("paused"), "El icono impide pausar el split");
+  cells[0].click();
+  cells[0].querySelector('[data-a="next"]').click();
+  await waitFor(() => label(cells[0]).endsWith("otra_rwd.png"), "elemento de otra raíz");
+  await waitFor(() => {
+    const icon = visibleIcon(cells[0]);
+    return icon && iconPath(icon).startsWith("/icon-file/1/") &&
+      iconPath(icon).endsWith("/uno & ñ/photos/c.ico");
+  }, "icono de la raíz correcta");
+  cells[0].querySelector('[data-a="prev"]').click();
+  await waitFor(() => label(cells[0]).endsWith("clip_rwd.mp4"), "volver al vídeo de la primera raíz");
+
+  doc.querySelector("#spCfg").click();
+  const selectedFolder = doc.querySelector('input[data-i="0"][data-f="uno & ñ"]');
+  const otherFolder = doc.querySelector('input[data-i="0"][data-f="dos"]');
+  for (const [theme, background, border] of [
+    ["dark", "rgba(62, 166, 255, 0.18)", "rgb(62, 166, 255)"],
+    ["light", "rgb(220, 236, 255)", "rgb(99, 152, 214)"],
+  ]) {
+    doc.documentElement.dataset.theme = theme;
+    await sleep(200);
+    const selectedStyle = win.getComputedStyle(selectedFolder.nextElementSibling);
+    const unselectedStyle = win.getComputedStyle(otherFolder.nextElementSibling);
+    check(selectedFolder.checked && !otherFolder.checked &&
+      selectedStyle.backgroundColor === background && selectedStyle.borderColor === border &&
+      selectedStyle.backgroundColor !== unselectedStyle.backgroundColor,
+      `La carpeta marcada no se distingue en el tema ${theme}: ${selectedStyle.backgroundColor}, ${selectedStyle.borderColor}`);
+    selectedFolder.click();
+    otherFolder.click();
+    await sleep(200);
+    check(win.getComputedStyle(otherFolder.nextElementSibling).backgroundColor === background &&
+      win.getComputedStyle(selectedFolder.nextElementSibling).backgroundColor !== background,
+      `El indicador no se actualizó al seleccionar otra carpeta en el tema ${theme}`);
+    selectedFolder.click();
+    otherFolder.click();
+  }
+  doc.documentElement.dataset.theme = "dark";
+  const count = doc.querySelector("#spN");
+  count.value = "1";
+  count.dispatchEvent(new win.Event("change", { bubbles: true }));
+  const all = doc.querySelector('[data-all="0"]');
+  all.checked = true;
+  all.dispatchEvent(new win.Event("change", { bubbles: true }));
+  win.Math.random = () => 0;
+  doc.querySelector("#spSave").click();
+  const cell = await waitFor(() => {
+    const found = doc.querySelectorAll(".spcell");
+    return found.length === 1 && label(found[0]).endsWith("clip_rwd.mp4") ? found[0] : null;
+  }, "un split con las tres carpetas");
+  let icon = await waitFor(() => visibleIcon(cell), "primer icono aleatorio");
+  check(iconPath(icon).endsWith("/uno & ñ/photos/a.ico"), "No se eligió el primer icono aleatorio");
+  cell.querySelector('[data-a="next"]').click();
+  await waitFor(() => label(cell).endsWith("foto_rwd.png"), "cambio a la foto");
+  icon = await waitFor(() => {
+    const found = visibleIcon(cell);
+    return found && iconPath(found).endsWith("/dos/Fotos/b-valido.ico") ? found : null;
+  }, "sustitución del icono roto");
+  check(iconErrors.some(error => error.includes("a-roto.ico")), "No se informó del icono roto");
+  win.Math.random = () => 0.999;
+  cell.querySelector('[data-a="prev"]').click();
+  await waitFor(() => label(cell).endsWith("clip_rwd.mp4"), "volver al vídeo");
+  icon = await waitFor(() => {
+    const found = visibleIcon(cell);
+    return found && iconPath(found).endsWith("/uno & ñ/photos/b.ICO") ? found : null;
+  }, "segundo icono aleatorio");
+  cell.querySelector('[data-a="next"]').click();
+  await waitFor(() => label(cell).endsWith("foto_rwd.png"), "volver a la foto");
+  cell.querySelector('[data-a="next"]').click();
+  await waitFor(() => label(cell).endsWith("sin_rwd.png"), "carpeta sin icono");
+  check(cell.querySelector(".spicon").hidden && !cell.classList.contains("has-icon"),
+    "El icono anterior permanece en una carpeta sin icono");
+
+  doc.querySelector("#spCfg").click();
+  const folderChecks = [...doc.querySelectorAll('input[data-i="0"]')];
+  folderChecks.filter(input => input.dataset.f !== "uno & ñ")
+    .forEach(input => input.closest(".spchip").click());
+  check(folderChecks.filter(input => input.checked).length === 1 &&
+    folderChecks.find(input => input.dataset.f === "uno & ñ").checked,
+    "No se pudo asignar individualmente una carpeta");
+  doc.querySelector("#spSave").click();
+  const last = await waitFor(() => {
+    const found = doc.querySelector(".spcell");
+    return found && label(found).endsWith("clip_rwd.mp4") && visibleIcon(found) ? found : null;
+  }, "último vídeo con icono");
+  last.querySelector('[data-a="del"]').click();
+  await waitFor(() => label(last).endsWith("otra_rwd.png") && visibleIcon(last),
+    "última foto de otra raíz");
+  last.querySelector('[data-a="del"]').click();
+  await waitFor(() => last.querySelector(".spempty")?.textContent === "Sin contenido", "split vacío");
+  check(last.querySelector(".spicon").hidden && !last.classList.contains("has-icon"),
+    "El icono permanece después de borrar el último elemento");
+  oldServer = true;
+  doc.querySelector("#spCfg").click();
+  doc.querySelectorAll('input[data-i="0"]').forEach(input => { input.checked = input.dataset.f === "dos"; });
+  doc.querySelector("#spSave").click();
+  const legacy = await waitFor(() => {
+    const found = doc.querySelector(".spcell");
+    return found && label(found).endsWith("foto_rwd.png") ? found : null;
+  }, "reproducción con servidor anterior");
+  check(legacy.querySelector(".spicon").hidden, "El servidor anterior debe funcionar sin icono");
+  check(doc.querySelector("#toast")?.textContent.includes("Reinicia LocalTube"),
+    "No se notificó que hay que reiniciar el servidor");
+  check(!errors.length, "Errores: " + errors.join("; "));
+  frame.remove();
+}
+let finished = false;
+const watchdog = setTimeout(() => finish("failed", "Tiempo agotado en la prueba de iconos"), 12000);
+async function finish(status, message) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(watchdog);
+  output.dataset.status = status;
+  output.textContent = message;
+  try {
+    await fetch("/__browser_result?" + new URLSearchParams({ status, message }));
+  } finally {
+    window.close();
+  }
+}
+run().then(() => finish("passed", "Iconos de splits: correcto"))
+  .catch(error => finish("failed", error.stack || String(error)));
+</script>
+</body>
+</html>

@@ -125,6 +125,12 @@ class RecommendationService:
             where.append(app.TOP_SQL)
         if q.get("unrev") == "1":
             where.append(app.UNREV_SQL)
+        resolution = app.resolution_sql(q.get("hd"))
+        if resolution:
+            where.append(resolution)
+        compatible = app.compatible_sql(q.get("compatible"))
+        if compatible:
+            where.append(compatible)
         if app.ct_sql(q.get("ct")):
             where.append(app.ct_sql(q.get("ct")))
         base = "SELECT v.id FROM videos v WHERE " + " AND ".join(where)

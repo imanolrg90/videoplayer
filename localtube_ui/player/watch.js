@@ -7,8 +7,8 @@ import { createWatchShortcuts } from "./watch-shortcuts.js";
 
 export async function watchPage(id, qs, {
   $, PLAYLIST_PREVIEW_SIZE, RSORTS, getSeed, VC, api, avImg, avStyle,
-  beginSplitVideo, cleanups, ctSel, enc, esc, fmtDur, fmtSize, fmtViews, fmtWatch,
-  hideBtn, ico, ini, isTop, loadChannels, mountMultiWatch, multiWatch, plural,
+  beginSplitVideo, cleanups, compatibleOn, ctSel, enc, esc, fmtDur, fmtSize, fmtViews, fmtWatch,
+  hdLevel, hideBtn, ico, ini, isTop, loadChannels, mountMultiWatch, multiWatch, plural,
   post, relCard, releaseSplit, renameStoredVideo, reserveSplit, secondaryFrame,
   sessionStorage, splitBlocked, splitExcluded, subBtn, toast, topOn, topVideo,
   unrevOn, view,
@@ -18,8 +18,25 @@ export async function watchPage(id, qs, {
   beginSplitVideo(id);
   const rsort0 = localStorage.lt_rsort || "";
   const seed0 = rsort0 === "random" ? Math.random().toString(36).slice(2) : getSeed();
+  const fromSide = sessionStorage.lt_fs === "1";
+  sessionStorage.lt_fs = "";
+  const sideKey = rsort0 + "|" + localStorage.lt_top + "|" + localStorage.lt_unrev + "|" + localStorage.lt_hd + "|" + compatibleOn() + "|" + localStorage.lt_ct;
+  const plq = qs.get("pl") ? JSON.parse(sessionStorage.lt_pl || "null") : null;
+  const orderedPlaylist = plq?.channel || plq?.savedPlaylistId;
+  let cachedSide = null;
+  try { cachedSide = JSON.parse(sessionStorage.lt_side || "null"); } catch (error) {}
+  const cachedSideItems = Array.isArray(cachedSide?.items) ? cachedSide.items : [];
+  const cachedSideIndex = cachedSide?.key === sideKey
+    ? cachedSideItems.findIndex(item => item && item.id === id) : -1;
+  const cachedPlaylistIndex = qs.get("pl") && cachedSide?.key === "pl"
+    ? cachedSideItems.findIndex(item => item && item.id === id) : -1;
+  const canReuseRelated = !!orderedPlaylist || cachedPlaylistIndex >= 0 ||
+    (fromSide && rsort0 !== "random" && cachedSideIndex >= 0 && cachedSide.items.length - cachedSideIndex > 8);
+  const cachedVideo = cachedSideItems.find(item => item && item.id === id) || VC[id];
+  const canReuseScore = canReuseRelated && cachedVideo?.score != null;
   let d;
-  try { d = await api(`/api/video/${id}?seed=${seed0}${rsort0 ? "&rsort=" + rsort0 : ""}`); }
+  const detailOptions = canReuseRelated ? "&related=0" + (canReuseScore ? "&score=0" : "") : "";
+  try { d = await api(`/api/video/${id}?seed=${seed0}${rsort0 ? "&rsort=" + rsort0 : ""}${detailOptions}`); }
   catch (error) { releaseSplit(id); throw error; }
   if (!active) { releaseSplit(id); return; }
   if (d.error) {
@@ -53,22 +70,25 @@ export async function watchPage(id, qs, {
     if (!active) { releaseSplit(id); return; }
   }
   const v = d.video, chan = d.channel;
+  if (canReuseScore) {
+    v.score = cachedVideo.score;
+    v.score_parts = cachedVideo.score_parts;
+  }
   const randomMode = qs.get("random");
   const randomSelection = qs.get("selection");
   const randomSuffix = randomMode ? "&random=" + enc(randomMode) +
     (randomSelection ? "&selection=" + enc(randomSelection) : "") : "";
-  const sideKey = rsort0 + "|" + localStorage.lt_top + "|" + localStorage.lt_unrev + "|" + localStorage.lt_ct;
-  const plq = qs.get("pl") ? JSON.parse(sessionStorage.lt_pl || "null") : null;
   let rel = d.related;
-  if (plq?.channel) {
+  if (orderedPlaylist) {
     if (v.id !== id) plq.items.forEach(item => { if (item.id === id) item.id = v.id; });
-    const index = plq.items.findIndex(item => item.id === v.id);
+    const index = plq.bestMoments && plq.items[plq.i]?.id === v.id
+      ? plq.i : plq.items.findIndex(item => item.id === v.id);
     if (index < 0) {
       releaseSplit(id);
       multiWatch.controller?.stop();
       multiWatch.controller = null;
-      console.error("El vídeo no pertenece a la lista del canal:", v.id);
-      view.innerHTML = '<div class="empty"><b>Este vídeo no pertenece a la lista actual</b>Vuelve al canal para iniciar otra lista.</div>';
+      console.error("El vídeo no pertenece a la lista actual:", v.id);
+      view.innerHTML = '<div class="empty"><b>Este vídeo no pertenece a la lista actual</b>Vuelve a iniciar la lista.</div>';
       return;
     }
     if (plq.i !== index) plq.i = index;
@@ -81,7 +101,7 @@ export async function watchPage(id, qs, {
     };
     window.addEventListener("primary-renamed", onPrimaryRename);
     cleanups.push(() => window.removeEventListener("primary-renamed", onPrimaryRename));
-  } else if (plq?.channel) {
+  } else if (orderedPlaylist) {
     const frame = $("iframe[data-secondary-watch]", view);
     if (frame) {
       const onSecondaryRename = e => {
@@ -97,9 +117,7 @@ export async function watchPage(id, qs, {
       cleanups.push(() => frame.removeEventListener("secondary-renamed", onSecondaryRename));
     }
   }
-  const fromSide = sessionStorage.lt_fs === "1";
-  sessionStorage.lt_fs = "";
-  if (plq?.channel) {
+  if (orderedPlaylist) {
     rel = [];
     const previewIds = () => plq.items.slice(plq.i + 1, plq.i + 1 + PLAYLIST_PREVIEW_SIZE).map(item => item.id);
     try {
@@ -139,6 +157,7 @@ export async function watchPage(id, qs, {
   let moments = d.moments || [];
   let cheers = d.cheers || [];
   let ctypes = d.ctypes || [];
+  let ccombos = d.ccombos || [];
   const ctName = id => (ctypes.find(t => t.id === id) || {}).name || "";
   const ctColor = id => (ctypes.find(t => t.id === id) || {}).color || "#3ddc84";
   let heat = d.heat || [];
@@ -160,20 +179,32 @@ export async function watchPage(id, qs, {
     view.innerHTML = watchMarkup;
   }
 
-  const el = $("#vid"), pl = $("#player"), spin = $("#spin"), endcard = $("#endcard");
-  let alive = true, offset = 0, transcode = v.transcode, dur = v.duration, counted = false, nextTimer, idleT, clickT;
+  const el = $("#vid"), pl = $("#player"), spin = $("#spin"), endcard = $("#endcard"), ticks = $("#ticks");
+  if (plq?.bestMoments) {
+    view.querySelectorAll("#relList .rel").forEach((row, index) => {
+      const position = plq.i + index;
+      const item = plq.items[position];
+      row.dataset.momentIndex = position;
+      row.title = "Momento desde " + fmtDur(item.t);
+      row.querySelectorAll("a[href^='#/watch/']").forEach(link => {
+        link.href = `#/watch/${item.id}?pl=1&t=${item.t}`;
+      });
+    });
+  }
+  let alive = true, offset = 0, pendingT = null, transcode = v.transcode, dur = v.duration, counted = false, nextTimer, idleT, clickT;
   document.querySelectorAll("[data-random-mode]").forEach(button => {
     button.onclick = () => {
       localStorage.lt_random_mode = button.dataset.randomMode;
       location.hash = `#/random?mode=${button.dataset.randomMode}&exclude=${v.id}`;
     };
   });
-  const cheerStart = !qs.get("t") && localStorage.lt_cheer_start === "1" && cheers.length
+  const explicitStart = qs.has("t") || plq?.bestMoments;
+  const cheerStart = !explicitStart && localStorage.lt_cheer_start === "1" && cheers.length
     ? cheers[Math.floor(Math.random() * cheers.length)] : null;
-  const ctHit = !qs.get("t") && ctSel().length ? cheers.find(c => ctSel().includes(c.type)) : null;
-  const rndOn = localStorage.lt_rnd === "1" && !qs.get("t") && !cheerStart && !ctHit;
+  const ctHit = !explicitStart && ctSel().length ? cheers.find(c => ctSel().includes(c.type)) : null;
+  const rndOn = localStorage.lt_rnd === "1" && !explicitStart && !cheerStart && !ctHit;
   const rndMoment = rndOn && moments.length ? moments[Math.floor(Math.random() * moments.length)] : null;
-  let startAt = qs.get("t") ? +qs.get("t") : cheerStart ? Math.max(0, cheerStart.t) : ctHit ? Math.max(0, ctHit.t) : rndMoment ? Math.max(0, Math.floor(rndMoment.t) - 2) : rndOn ? (dur > 30 ? Math.floor(dur * (0.05 + Math.random() * 0.85)) : 0) : (v.progress > 5 && !v.completed ? v.progress : 0);
+  let startAt = qs.has("t") ? +qs.get("t") : plq?.bestMoments ? plq.items[plq.i].t : cheerStart ? Math.max(0, cheerStart.t) : ctHit ? Math.max(0, ctHit.t) : rndMoment ? Math.max(0, Math.floor(rndMoment.t) - 2) : rndOn ? (dur > 30 ? Math.floor(dur * (0.05 + Math.random() * 0.85)) : 0) : (v.progress > 5 && !v.completed ? v.progress : 0);
   let pendingRnd = rndOn && !rndMoment && !(dur > 30);
   let plOff = false;
   const markNow = () => { const f = $("#relList .rel"); if (f) f.classList.add("now"); };
@@ -182,10 +213,11 @@ export async function watchPage(id, qs, {
     const a = e.target.closest("a[href^='#/watch/']"); if (!a) return;
     sessionStorage.lt_fs = "1";
     if (!plq || plOff) return;
-    const id2 = a.getAttribute("href").slice(8), ix = plq.items.findIndex(x => x.id === id2);
+    const id2 = a.getAttribute("href").slice(8).split("?")[0];
+    const ix = plq.bestMoments ? Number(a.closest(".rel").dataset.momentIndex) : plq.items.findIndex(x => x.id === id2);
     if (ix < 0) return;
     e.preventDefault(); plq.i = ix; sessionStorage.lt_pl = JSON.stringify(plq);
-    location.hash = `#/watch/${id2}?pl=1`;
+    location.hash = `#/watch/${id2}?pl=1${plq.bestMoments ? "&t=" + plq.items[ix].t : ""}`;
   });
   const splitVideos = new Map([
     ...(JSON.parse(sessionStorage.lt_side || "null")?.items || []), v, ...rel,
@@ -207,10 +239,16 @@ export async function watchPage(id, qs, {
       rel = rel.filter(item => item.id !== deletedId);
       next = freeNext();
       if (plq) {
-        const index = plq.items.findIndex(item => item.id === deletedId);
-        if (index >= 0) {
-          plq.items.splice(index, 1);
-          if (index < plq.i) plq.i--;
+        if (plq.bestMoments) {
+          const before = plq.items.slice(0, plq.i).filter(item => item.id === deletedId).length;
+          plq.items = plq.items.filter(item => item.id !== deletedId);
+          plq.i -= before;
+        } else {
+          const index = plq.items.findIndex(item => item.id === deletedId);
+          if (index >= 0) {
+            plq.items.splice(index, 1);
+            if (index < plq.i) plq.i--;
+          }
         }
         sessionStorage.lt_pl = JSON.stringify(plq);
       }
@@ -245,12 +283,17 @@ export async function watchPage(id, qs, {
   const plNext = () => {
     if (!plq || plDone || plOff) return false;
     plDone = true;
+    updateMomentCountdown();
     const i = plFree(plq.i + 1);
-    if (i < 0) { toast("Fin de la lista"); return false; }
+    if (i < 0) {
+      if (plq.bestMoments) el.pause();
+      toast("Fin de la lista");
+      return false;
+    }
     plq.i = i;
     sessionStorage.lt_pl = JSON.stringify(plq);
     const m = plq.items[plq.i];
-    location.hash = `#/watch/${m.id}?${m.t ? "t=" + m.t + "&" : ""}pl=1`;
+    location.hash = `#/watch/${m.id}?${m.t || plq.bestMoments ? "t=" + m.t + "&" : ""}pl=1`;
     return true;
   };
   const goNext = () => {
@@ -261,8 +304,36 @@ export async function watchPage(id, qs, {
     if (next) sessionStorage.lt_fs = "1";
     if (next) location.hash = "#/watch/" + next.id;
   };
-  const cur = () => offset + (el.currentTime || 0);
+  // Until metadata loads, the pending start time is the real position (currentTime is still 0).
+  const cur = () => pendingT != null ? pendingT : offset + (el.currentTime || 0);
   const total = () => dur > 0 ? dur : (isFinite(el.duration) ? offset + el.duration : 0);
+  const momentCountdown = plq?.bestMoments ? document.createElement("div") : null;
+  let momentHeld = false, momentHoldAt = 0, momentDelay = 0;
+  if (momentCountdown) {
+    momentCountdown.id = "momentCountdown";
+    momentCountdown.className = "cheercd";
+    pl.appendChild(momentCountdown);
+  }
+  const momentEnd = () => Math.min(
+    plq.items[plq.i].t + plq.lim + momentDelay, total() || Infinity
+  );
+  function updateMomentCountdown() {
+    if (!momentCountdown) return;
+    momentCountdown.hidden = plOff;
+    if (plOff) return;
+    const remaining = Math.max(0, Math.ceil(momentEnd() - (momentHeld ? momentHoldAt : cur())));
+    momentCountdown.textContent = plDone ? "Fin de los momentos" : momentHeld
+      ? `Momentos · detenido · ${remaining} s (Esc para reanudar)`
+      : `Siguiente momento en ${remaining} s · Esc para detener`;
+  }
+  function toggleMomentHold() {
+    if (plDone) return;
+    if (momentHeld) momentDelay += cur() - momentHoldAt;
+    else momentHoldAt = cur();
+    momentHeld = !momentHeld;
+    updateMomentCountdown();
+    if (!momentHeld && cur() >= momentEnd()) plNext();
+  }
   const notifySecondary = () => {
     if (!secondaryFrame) return;
     secondaryFrame.dispatchEvent(new CustomEvent("secondary-state", {
@@ -285,6 +356,7 @@ export async function watchPage(id, qs, {
     split.setItems([v, ...r.related], e.target.value + "|" + localStorage.lt_top + "|" + localStorage.lt_unrev + "|" + localStorage.lt_ct + ":" + (sessionStorage.lt_origin || ""));
     try { sessionStorage.lt_side = JSON.stringify({ key: e.target.value + "|" + localStorage.lt_top + "|" + localStorage.lt_unrev + "|" + localStorage.lt_ct, items: [v, ...r.related] }); } catch (e2) {}
     plOff = true;
+    updateMomentCountdown();
     $("#relList").innerHTML = [v, ...r.related].map(relCard).join("");
     $("#relCount").textContent = "(" + (r.related.length + 1) + ")";
     setSideTitle();
@@ -294,8 +366,11 @@ export async function watchPage(id, qs, {
 
   function load(t, paused = false) {
     clearInterval(nextTimer); endcard.style.display = "none";
-    if (transcode) { offset = t; el.src = `/transcode/${v.id}?t=${Math.floor(t)}`; }
-    else { offset = 0; el.src = `/stream/${v.id}`; if (t > 0) el.addEventListener("loadedmetadata", () => { try { el.currentTime = t; } catch (e) { } }, { once: true }); }
+    if (transcode) { pendingT = null; offset = t; el.src = `/transcode/${v.id}?t=${Math.floor(t)}`; }
+    else {
+      offset = 0; pendingT = t > 0 ? t : null; el.src = `/stream/${v.id}`;
+      if (t > 0) el.addEventListener("loadedmetadata", () => { try { el.currentTime = pendingT ?? t; } catch (e) { } pendingT = null; }, { once: true });
+    }
     if (!paused) {
       el.play().catch(error => {
         if (secondaryFrame && error.name !== "AbortError") {
@@ -314,7 +389,7 @@ export async function watchPage(id, qs, {
   function seek(t) {
     t = Math.max(0, total() ? Math.min(t, total() - 0.1) : t);
     startAt = t;
-    if (transcode) load(t); else el.currentTime = t;
+    if (transcode) load(t); else { if (pendingT != null) pendingT = t; el.currentTime = t; }
     ui();
   }
   const tgl = () => el.paused ? el.play().catch(() => { }) : el.pause();
@@ -335,13 +410,51 @@ export async function watchPage(id, qs, {
     d += ` L${N},${H} Z`;
     box.innerHTML = `<svg viewBox="0 0 ${N} ${H}" preserveAspectRatio="none"><path d="${d}"/></svg>`;
   }
+  function comboTimelineGroups() {
+    const grouped = new Set(), labels = [], windowSeconds = 2;
+    const marks = cheers.filter(mark => ctName(mark.type)).sort((a, b) => a.t - b.t || a.id - b.id);
+    const typeKey = types => [...types].sort((a, b) => a - b).join(",");
+    const comboNames = new Map();
+    for (const { types, name } of ccombos) {
+      const key = typeKey(types);
+      if (!comboNames.has(key)) comboNames.set(key, name);
+    }
+    for (let i = 0; i < marks.length;) {
+      const first = marks[i];
+      let end = i + 1;
+      while (end < marks.length && marks[end].t - first.t <= windowSeconds) end++;
+      if (end - i > 1) {
+        const group = marks.slice(i, end);
+        const name = comboNames.get(typeKey(group.map(mark => mark.type))) ??
+          group.map(mark => ctName(mark.type)).join("");
+        group.forEach(mark => grouped.add(mark.id));
+        labels.push({ name, t: group.reduce((sum, mark) => sum + mark.t, 0) / group.length, type: first.type });
+      }
+      i = end;
+    }
+    return { labels, grouped };
+  }
+  function prioritizeComboLabels() {
+    const combos = Array.from(ticks.querySelectorAll(".combo-cl"), label => label.getBoundingClientRect());
+    const singles = Array.from(ticks.querySelectorAll(".cl:not(.combo-cl)"), label => {
+      const { left, right } = label.getBoundingClientRect();
+      return [label, combos.some(combo => left < combo.right && right > combo.left)];
+    });
+    for (const [label, overlaps] of singles) label.classList.toggle("cl-overlapped", overlaps);
+  }
   function drawMoments() {
     const tot = total();
-    $("#ticks").innerHTML = tot ? moments.map(m => `<i style="left:${Math.min(100, m.t / tot * 100)}%"></i>`).join("") : "";
+    const { labels, grouped } = comboTimelineGroups();
+    const left = t => Math.min(100, t / tot * 100);
+    ticks.innerHTML = tot ? moments.map(m => `<i style="left:${left(m.t)}%"></i>`).join("")
+      + cheers.map(m => `<i class="ch" style="left:${left(m.t)}%;background:${ctColor(m.type)}"></i>${!grouped.has(m.id) && ctName(m.type) ? `<span class="cl" style="left:${left(m.t)}%;color:${ctColor(m.type)}">${esc(ctName(m.type))}</span>` : ""}`).join("")
+      + labels.map(label => `<span class="cl combo-cl" style="left:${left(label.t)}%;color:${ctColor(label.type)}">${esc(label.name)}</span>`).join("") : "";
+    prioritizeComboLabels();
     drawMont(tot);
-    $("#ticks").innerHTML += tot ? cheers.map(m => `<i class="ch" style="left:${Math.min(100, m.t / tot * 100)}%;background:${ctColor(m.type)}"></i>${ctName(m.type) ? `<span class="cl" style="left:${Math.min(100, m.t / tot * 100)}%;color:${ctColor(m.type)}">${esc(ctName(m.type))}</span>` : ""}`).join("") : "";
     $("#cheerRow").innerHTML = cheers.length ? `<b>\u{1F37B} Cheers</b>` + cheers.map(m => `<button class="mchip" data-t="${m.t}" style="border-left:4px solid ${ctColor(m.type)}">${ctName(m.type) ? esc(ctName(m.type)) + " \u00b7 " : ""}${fmtDur(m.t)}<span class="x" data-cid="${m.id}" title="Quitar">\u00d7</span></button>`).join("") : "";
     $("#cheerN").textContent = cheers.length || "";
+    $("#cheerQuick").innerHTML = ctypes.map((t, i) => `<button class="cq" data-ctype="${t.id}" style="--ctc:${ctColor(t.id)}" title="Cheer «${esc(t.name)}» en este segundo (${i})"><kbd>${i}</kbd>${esc(t.name)}</button>`).join("")
+      + ccombos.map(cb => `<button class="cq combo" data-combo="${cb.id}" data-combo-key="${esc(cb.shortcut || "")}" style="--ctc:${ctColor(cb.types[0])}" title="Combo «${esc(cb.name)}»: ${esc(cb.types.map(ctName).join(" + "))} en este segundo${cb.shortcut ? ` (${esc(cb.shortcut.toUpperCase())})` : ""}"><kbd>${esc((cb.shortcut || "").toUpperCase())}${cb.types.map(ty => `<i style="background:${ctColor(ty)}"></i>`).join("")}</kbd>${esc(cb.name)}</button>`).join("");
     $("#momRow").innerHTML = moments.length ? `<b>🔥 Momentos</b>` + moments.map(m => `<button class="mchip" data-t="${m.t}">${fmtDur(m.t)}<span class="x" data-hid="${m.id}" title="Quitar">×</span></button>`).join("") : "";
     $("#hypeN").textContent = moments.length || "";
   }
@@ -372,10 +485,46 @@ export async function watchPage(id, qs, {
       set cheers(value) { cheers = value; },
       get ctypes() { return ctypes; },
       set ctypes(value) { ctypes = value; },
+      get ccombos() { return ccombos; },
+      set ccombos(value) { ccombos = value; },
+      comboKeys: d.combo_keys,
     },
     videoId: v.id, post, toast, esc, drawMoments,
   });
   $("#bCheer").onclick = cheer;
+  const applyCombo = async comboId => {
+    const t = cur(), combo = ccombos.find(x => x.id === comboId);
+    if (!alive || !(t >= 0) || !combo) return;
+    const r = await post("/api/cheer_combo", { id: v.id, t, combo: combo.id });
+    if (!alive) return;
+    if (!r.ok) return toast("⚠ " + (r.error || "No se pudo aplicar el combo"));
+    cheers = r.cheers;
+    drawMoments();
+    toast(`\u{1F37B} ${combo.name} en ${fmtDur(t)}`);
+  };
+  const applyCheer = async index => {
+    const type = ctypes[index], t = cur();
+    if (!alive || !(t >= 0)) return;
+    if (!type) return toast("⚠ No hay un tipo de Cheer asignado al número " + index);
+    const r = await post("/api/cheer", { id: v.id, t, type: type.id });
+    if (!alive) return;
+    if (!r.ok) return toast("⚠ " + (r.error || "No se pudo crear el Cheer"));
+    cheers = r.cheers;
+    drawMoments();
+    toast(`\u{1F37B} ${type.name} en ${fmtDur(t)}`);
+  };
+  // The toolbar survives navigations while multisplit is active, so replace (not add) the handler.
+  $("#cheerQuick").onclick = async e => {
+    const cb = e.target.closest("[data-combo]");
+    if (cb && alive) {
+      cb.blur();
+      return applyCombo(+cb.dataset.combo);
+    }
+    const b = e.target.closest("[data-ctype]");
+    if (!b || !alive) return;
+    b.blur();
+    return applyCheer(ctypes.findIndex(type => type.id === +b.dataset.ctype));
+  };
   async function hype() {
     const t = cur();
     if (!(t >= 0)) return;
@@ -453,6 +602,16 @@ export async function watchPage(id, qs, {
     toast("🗑 Vídeo borrado (enviado a la papelera)");
     alive = false;
     if (randomMode) { goNext(); return; }
+    if (plq?.bestMoments) {
+      const position = plq.items.slice(0, plq.i).filter(item => item.id !== v.id).length;
+      plq.items = plq.items.filter(item => item.id !== v.id);
+      const index = plFree(position);
+      plq.i = Math.max(0, index);
+      sessionStorage.lt_pl = JSON.stringify(plq);
+      const item = plq.items[index];
+      location.hash = item ? `#/watch/${item.id}?pl=1&t=${item.t}` : "#/channel/" + enc(plq.channel);
+      return;
+    }
     if (plq) { plq.items.splice(plq.i, 1); const i = plFree(plq.i); if (i >= 0) plq.i = i; sessionStorage.lt_pl = JSON.stringify(plq); const m = i >= 0 && plq.items[i]; if (m) { location.hash = `#/watch/${m.id}?pl=1`; return; } }
     if (secondaryFrame) {
       let j = plq ? Math.min(plq.i, plq.items.length) - 1 : -1;
@@ -481,6 +640,7 @@ export async function watchPage(id, qs, {
     $("#buf").style.width = tot && b.length ? Math.min(100, (offset + b.end(b.length - 1)) / tot * 100) + "%" : "0";
     $("#bPlay").innerHTML = ico(el.paused ? "play" : "pause");
     $("#bMute").innerHTML = ico(el.muted || el.volume === 0 ? "mute" : "vol");
+    updateMomentCountdown();
   }
   const save = beacon => {
     notifySecondary();
@@ -528,10 +688,23 @@ export async function watchPage(id, qs, {
     drawMoments();
     ui();
   });
-  el.addEventListener("timeupdate", () => { if (plq && plq.lim !== 0 && !plDone && cur() >= startAt + (plq.lim || 20)) plNext(); });
-  el.addEventListener("error", () => { if (!alive) return; if (!transcode) fallback(); else toast("No se puede reproducir este vídeo"); });
+  el.addEventListener("timeupdate", () => {
+    if (!plq || plOff || plq.lim === 0 || plDone) return;
+    if (plq.bestMoments) {
+      if (!momentHeld && cur() >= momentEnd()) plNext();
+    } else if (cur() >= startAt + (plq.lim || 20)) plNext();
+  });
+  el.addEventListener("error", () => {
+    if (!alive) return;
+    if (!transcode) fallback();
+    else toast("No se pudo convertir/reproducir el vídeo; revisa FFmpeg y el archivo");
+  });
   el.addEventListener("ended", () => {
     save();
+    if (plq?.bestMoments && !plOff) {
+      if (!momentHeld) plNext();
+      return;
+    }
     if (randomMode && localStorage.lt_auto !== "0") { goNext(); return; }
     if (plq?.stopAtEnd && !plOff) {
       const i = plFree(plq.i + 1);
@@ -566,16 +739,68 @@ export async function watchPage(id, qs, {
   }
 
   /* barra de progreso */
-  const bar = $("#bar");
+  const bar = $("#bar"), tip = $("#tip"), tipTime = $("span", tip);
+  let framePreview = $("img", tip);
   const frac = e => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
   let drag = false;
+  let targetSecond = null, displayedSecond = null, failedSecond = null, loadingPreview = false, hoverFraction = 0;
+  function positionPreview() {
+    const width = bar.clientWidth, half = tip.offsetWidth / 2;
+    tip.style.left = `${Math.max(half, Math.min(width - half, hoverFraction * width))}px`;
+  }
+  async function updatePreview() {
+    const second = targetSecond;
+    if (second === null || second === displayedSecond || second === failedSecond || loadingPreview) return;
+    loadingPreview = true;
+    const nextFrame = new Image();
+    nextFrame.alt = "";
+    nextFrame.src = `/timeline-frame/${encodeURIComponent(v.id)}?t=${second}`;
+    try {
+      await nextFrame.decode();
+      if (targetSecond !== null) {
+        framePreview.replaceWith(nextFrame);
+        framePreview = nextFrame;
+        displayedSecond = second;
+        positionPreview();
+      }
+    } catch (error) {
+      // Keep the last usable frame (or just the time if none has loaded).
+      if (targetSecond !== null) failedSecond = second;
+    } finally {
+      loadingPreview = false;
+      updatePreview();
+    }
+  }
+  function hidePreview() {
+    tip.hidden = true;
+    targetSecond = null;
+    failedSecond = null;
+  }
+  function showPreview(e) {
+    if (e.pointerType === "touch") return;
+    const duration = total();
+    if (!(Number.isFinite(duration) && duration > 0) || !bar.clientWidth) return;
+    hoverFraction = frac(e);
+    targetSecond = Math.floor(Math.min(hoverFraction * duration, Math.ceil(duration) - 1));
+    tipTime.textContent = fmtDur(targetSecond);
+    tip.style.setProperty("--preview-width", `${Math.min(200, Math.max(0, bar.clientWidth - 6))}px`);
+    if (displayedSecond === targetSecond) framePreview.hidden = false;
+    else if (tip.hidden) framePreview.hidden = true;
+    tip.hidden = false;
+    positionPreview();
+    updatePreview();
+  }
   bar.addEventListener("pointerdown", e => { drag = true; bar.setPointerCapture(e.pointerId); const p = frac(e) * 100; $("#played").style.width = p + "%"; $("#knob").style.left = p + "%"; });
+  bar.addEventListener("pointerenter", showPreview);
+  bar.addEventListener("pointerleave", hidePreview);
   bar.addEventListener("pointermove", e => {
-    const f = frac(e), tip = $("#tip");
-    tip.textContent = fmtDur(f * total()); tip.style.left = f * 100 + "%";
+    const f = frac(e);
+    showPreview(e);
     if (drag) { $("#played").style.width = f * 100 + "%"; $("#knob").style.left = f * 100 + "%"; }
   });
   bar.addEventListener("pointerup", e => { if (!drag) return; drag = false; seek(frac(e) * total()); });
+  bar.addEventListener("pointercancel", () => { drag = false; hidePreview(); });
+  cleanups.push(hidePreview);
 
   /* controles */
   $("#bPlay").onclick = tgl;
@@ -605,7 +830,7 @@ export async function watchPage(id, qs, {
   $("#bPip").onclick = pip; $("#bTheater").onclick = theater; $("#bFull").onclick = full;
   el.addEventListener("click", () => { clearTimeout(clickT); clickT = setTimeout(() => { tgl(); flash(el.paused ? "pause" : "play"); }, 230); });
   el.addEventListener("dblclick", e => { clearTimeout(clickT); const r = el.getBoundingClientRect(); if (e.clientX - r.left > r.width * 0.6) { flash("next"); goNext(); } else full(); });
-  pl.addEventListener("pointermove", () => { pl.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => { if (!el.paused) pl.classList.add("idle"); }, 2500); });
+  pl.addEventListener("pointermove", () => { pl.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => { if (!el.paused && tip.hidden) pl.classList.add("idle"); }, 2500); });
   pl.addEventListener("mouseleave", () => { if (!el.paused) pl.classList.add("idle"); });
 
   /* acciones bajo el vídeo */
@@ -617,9 +842,12 @@ export async function watchPage(id, qs, {
   $("#bShare").onclick = () => { navigator.clipboard?.writeText(location.origin + "/#/watch/" + v.id); toast("Enlace copiado"); };
 
   const onKey = createWatchShortcuts({
-    $, cheer, cur, el, flash, fmtDur, full, getHeat: () => heat, goNext, hype,
+    $, api, applyCheer, applyCombo, cheer, cur, el, flash, fmtDur, full, getCombos: () => ccombos,
+    getHeat: () => heat, goNext, hype,
+    hasMomentCountdown: () => !!momentCountdown && !plOff,
     isAlive: () => alive, pip, post, seek, setSpeed, theater, tgl, toast,
-    toggleCheerHold: () => cheerAuto.toggleHold(), total, video: v,
+    toggleCheerHold: () => momentCountdown && !plOff ? toggleMomentHold() : cheerAuto.toggleHold(),
+    total, video: v,
   });
   document.addEventListener("keydown", onKey);
   $("#secondaryPanel").addEventListener("keydown", onKey, true);
@@ -647,15 +875,21 @@ export async function watchPage(id, qs, {
 
   const cheerAuto = startAutomaticCheers({
     ctSel, cur, el, fmtDur, getPlaylist: () => plq && !plOff ? plq : null,
-    getRelated: () => rel, isAlive: () => alive, multiWatch, pl, post,
+    getRelated: () => rel, isAlive: () => alive && !(plq?.bestMoments && !plOff), multiWatch, pl, post,
     releaseSplit, reserveSplit, secondaryFrame, seek, sessionStorage, splitBlocked,
-    splitExcluded, toast, topOn, unrevOn, video: v,
+    splitExcluded, toast, topOn, unrevOn, hdLevel, video: v,
   });
   cleanups.push(cheerAuto.stop);
+  const timelineObserver = new ResizeObserver(prioritizeComboLabels);
+  timelineObserver.observe(ticks);
+  cleanups.push(() => timelineObserver.disconnect());
 
   drawMoments();
   ui();
-  if (qs.get("cheer") && plq) toast(`🍻 Cheer · vídeo ${plq.i + 1} de ${plq.items.length}`);
+  if (plq?.bestMoments && plq.i === 0 && plq.items.length < 50) {
+    toast(`Solo hay ${plural(plq.items.length, "momento", "momentos")} con visionados en este canal con los filtros actuales (objetivo: 50)`);
+  } else if (plq?.bestMoments) toast(`Mejor momento ${plq.i + 1} de ${plq.items.length} · ${plq.lim} s`);
+  else if (qs.get("cheer") && plq) toast(`🍻 Cheer · vídeo ${plq.i + 1} de ${plq.items.length}`);
   else if (qs.get("t") && plq) toast(`🔥 Momento ${plq.i + 1} de ${plq.items.length}`);
   else if (cheerStart) toast("🍻 Modo Cheer: empezando en " + fmtDur(startAt));
   else if (rndOn && startAt > 0) toast("Modo aleatorio: empezando en " + fmtDur(startAt));

@@ -86,6 +86,12 @@ async function run() {
   observeRequests(win);
 
   await openMain(win, videos, ["a", "b", "c"], "Lista actual");
+  const originalPlay = win.HTMLMediaElement.prototype.play;
+  win.HTMLMediaElement.prototype.play = function() {
+    Object.defineProperty(this, "paused", { configurable: true, get: () => false });
+    this.dispatchEvent(new win.Event("play"));
+    return Promise.resolve();
+  };
   intercepted.calls = [];
   win.localStorage.lt_cauto = "1";
   await waitFor(() => videoId(win.location.hash) === "b" &&
@@ -97,6 +103,20 @@ async function run() {
 
   intercepted.calls = [];
   win.localStorage.lt_cauto = "1";
+  const loadingVideo = win.document.querySelector("#vid");
+  await sleep(2600);
+  check(intercepted.calls.length === 0 && win.document.querySelector(".cheercd").textContent.includes("2s"),
+    "La carga inicial consumio la cuenta atras del siguiente video");
+  win.HTMLMediaElement.prototype.play = originalPlay;
+  delete loadingVideo.paused;
+  await loadingVideo.play();
+  await sleep(500);
+  loadingVideo.dispatchEvent(new win.Event("waiting"));
+  await sleep(2600);
+  check(intercepted.calls.length === 0, "El tiempo esperando buffer consumio la cuenta atras");
+  loadingVideo.dispatchEvent(new win.Event("playing"));
+  await sleep(500);
+  check(intercepted.calls.length === 0, "El cambio no respeto los segundos pendientes de reproduccion");
   await waitFor(() => intercepted.calls.some(call => call.vid === "b") &&
     win.document.querySelector("#vid")?.currentTime === 19, "Cheer en el vídeo actual");
   win.localStorage.lt_cauto = "0";
@@ -173,13 +193,17 @@ async function run() {
   await waitFor(() => win.document.querySelector("#relTitle")?.textContent.includes("Relacionados visibles"),
     "lista de relacionados");
   const visible = [...win.document.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  await waitFor(() => win.document.querySelector("#vid")?.paused === false, "reproduccion de relacionados");
   intercepted.calls = [];
   win.localStorage.lt_cauto = "1";
   await waitFor(() => win.location.hash.includes("pl=1&cheer=1"), "lista de relacionados conservada");
   win.localStorage.lt_cauto = "0";
   check(JSON.stringify(intercepted.calls[0].ids) === JSON.stringify(visible) &&
     JSON.stringify(JSON.parse(win.sessionStorage.lt_pl).items.map(item => item.id)) === JSON.stringify(visible),
-    "El cambio no conservó la lista visible");
+    "El cambio no conservó la lista visible: " + JSON.stringify({
+      requested: intercepted.calls[0].ids, visible,
+      playlist: JSON.parse(win.sessionStorage.lt_pl).items.map(item => item.id),
+    }));
 
   await openMain(win, videos, ["a", "b", "c"], "Carrera multisplit");
   let secondary = await openSecondary(win);

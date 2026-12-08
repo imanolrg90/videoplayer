@@ -57,10 +57,29 @@ async function run() {
   const progress = doc.querySelector("#dupProgressToggle");
   progress.click();
   check(progress.getAttribute("aria-expanded") === "true", "No se desplegó el progreso");
+  const workerInput = await waitFor(() => {
+    const input = doc.querySelector("#dupWorkerCount");
+    return input && !input.disabled && input;
+  }, "ajuste de hilos");
+  check(workerInput.value === "4", "El número inicial de hilos no es 4");
+  workerInput.value = "6";
+  workerInput.dispatchEvent(new win.Event("input", { bubbles: true }));
+  await sleep(1800);
+  check(workerInput.value === "6", "La actualización de estado sobrescribió la edición");
+  doc.querySelector("#dupWorkerForm").dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }));
+  await waitFor(() => doc.querySelector("#toast")?.textContent.includes("Hilos guardados"), "guardar hilos");
+  const workers = await fetch("/api/duplicate-status").then(response => response.json());
+  check(workers.workers === 6, "No se guardó el número de hilos");
   doc.querySelector("#dupSearch").value = "fixture";
   doc.querySelector("#dupSearchForm").dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }));
   await waitFor(() => doc.querySelector("#dupTable")?.textContent.includes("fixture.ico"),
     "búsqueda de repetidos");
+
+  win.location.hash = "#/channels";
+  await waitFor(() => doc.querySelector(".chcard"), "volver a canales");
+  win.location.hash = "#/duplicates";
+  await waitFor(() => doc.querySelector("#dupWorkerCount")?.value === "6",
+    "ajuste de hilos al volver a repetidos");
 
   win.location.hash = "#/splits";
   await waitFor(() => doc.querySelector("#spGrid .spcell:not(.sploading)"), "cuadrícula de splits");
@@ -76,7 +95,23 @@ async function run() {
   check(win.sessionStorage.lt_chold === "1", "La tecla N no detuvo el cambio automático");
   video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "n", bubbles: true }));
   check(win.sessionStorage.lt_chold === "0", "La tecla N no reanudó el cambio automático");
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  check(win.sessionStorage.lt_chold === "1", "ESC no detuvo la cuenta atrás");
+  await waitFor(() => doc.querySelector(".cheercd")?.textContent.includes("detenido (Esc / N)"),
+    "cuenta atrás detenida");
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", repeat: true, bubbles: true }));
+  check(win.sessionStorage.lt_chold === "1", "Mantener ESC reanuda la cuenta atrás");
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", ctrlKey: true, bubbles: true }));
+  check(win.sessionStorage.lt_chold === "1", "Ctrl+ESC cambia la cuenta atrás");
+  video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check(win.sessionStorage.lt_chold === "0", "ESC no reanudó la cuenta atrás");
+  await waitFor(() => !doc.querySelector(".cheercd")?.textContent.includes("detenido"),
+    "cuenta atrás reanudada");
   win.localStorage.lt_cauto = "0";
+  const inactiveEscape = new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  video.dispatchEvent(inactiveEscape);
+  check(win.sessionStorage.lt_chold === "0" && !inactiveEscape.defaultPrevented,
+    "ESC actúa sin cambio automático");
   video.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   check(video.currentTime === 5, "El atajo de avance no cambió la posición");
   doc.querySelector("#bAssociate").click();
@@ -90,8 +125,11 @@ async function run() {
 
   doc.querySelector("#bCapture").click();
   await waitFor(() => doc.querySelector(".cropov"), "selección de captura");
+  win.localStorage.lt_cauto = "1";
   doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   check(!doc.querySelector(".cropov"), "No se canceló la captura");
+  check(win.sessionStorage.lt_chold === "0", "Cerrar la captura con ESC detiene la cuenta atrás");
+  win.localStorage.lt_cauto = "0";
 
   doc.querySelector("#bCheer").click();
   let editor = await waitFor(() => doc.querySelector(".cheer-editor"), "editor de Cheers");
@@ -110,8 +148,11 @@ async function run() {
 
   doc.querySelector("#bCheer").click();
   editor = await waitFor(() => doc.querySelector(".cheer-editor"), "Cheer para cancelar");
-  editor.querySelector('[data-act="close"]').click();
+  win.localStorage.lt_cauto = "1";
+  editor.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await waitFor(() => doc.querySelector("#toast")?.textContent === "Cheer cancelado", "cancelación del Cheer");
+  check(win.sessionStorage.lt_chold === "0", "Cerrar Cheers con ESC detiene la cuenta atrás");
+  win.localStorage.lt_cauto = "0";
   let details = await fetch("/api/video/b?seed=1").then(response => response.json());
   check(details.cheers.length === 2, "Cancelar el Cheer no conservó la lista anterior");
 

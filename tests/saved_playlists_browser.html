@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de listas guardadas</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description, timeout = 10000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = await fn();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+const detail = id => fetch("/api/playlist?id=" + id + "&ids=1&limit=10000").then(r => r.json());
+const playlist = win => JSON.parse(win.sessionStorage.lt_pl || "null");
+const videoId = win => win.location.hash.split("/watch/")[1]?.split("?")[0];
+const jsonResponse = (win, data) => new win.Response(JSON.stringify(data), {
+  status: 200, headers: { "Content-Type": "application/json" },
+});
+
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  const doc = win.document;
+  await waitFor(() => doc.querySelector(".chips"), "inicio de LocalTube");
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  win.localStorage.lt_cauto = "0";
+  win.localStorage.lt_auto = "0";
+  check(doc.querySelector('a[href="#/playlists"]')?.textContent.includes("Mis listas"),
+    "Falta el acceso a Mis listas");
+
+  doc.querySelector('a[href="#/playlists"]').click();
+  await waitFor(() => doc.querySelector("#newPlaylist"), "página de listas");
+  doc.querySelector("#newPlaylist").click();
+  const createInput = await waitFor(() => doc.querySelector("#playlistName"), "crear lista vacía");
+  createInput.value = "Mi <lista>";
+  createInput.closest("form").querySelector('button[type="submit"]').click();
+  await waitFor(() => doc.querySelector("#playlistTitle")?.textContent === "Mi <lista>", "lista creada");
+  const id = Number(win.location.hash.split("/").pop());
+  check((await detail(id)).items.length === 0, "La lista nueva no está vacía");
+  check(doc.querySelector("#playlistEntries").textContent.includes("vacía"), "Falta el estado de lista vacía");
+  check(!doc.querySelector("#playlistTitle").querySelector("lista"), "El nombre se insertó como HTML");
+
+  win.localStorage.lt_top = "1";
+  win.localStorage.lt_unrev = "1";
+  win.location.hash = "#/channel/visible";
+  await waitFor(() => doc.querySelector("#addChannelPlaylist"), "canal visible");
+  doc.querySelector("#addChannelPlaylist").click();
+  const option = await waitFor(() => doc.querySelector(`[data-playlist-id="${id}"]`), "selector de lista para canal");
+  check(doc.querySelector(".playlist-dialog").textContent.includes("sin aplicar filtros"), "No se explica la instantánea del canal");
+  option.click();
+  await waitFor(() => !doc.querySelector(".playlist-dialog"), "canal añadido");
+  const expected = (await fetch("/api/videos?channel=visible&ids=1&limit=100").then(r => r.json())).items;
+  let saved = await detail(id);
+  check(saved.items.length === expected.length && expected.every(video => saved.items.includes(video)) &&
+    saved.items.includes("w") && saved.items.includes("u"), "El canal no incluye todos sus vídeos y asociaciones");
+
+  doc.querySelector("#addChannelPlaylist").click();
+  (await waitFor(() => doc.querySelector(`[data-playlist-id="${id}"]`), "añadir canal de nuevo")).click();
+  await waitFor(() => !doc.querySelector(".playlist-dialog"), "canal duplicado");
+  check((await detail(id)).items.length === expected.length, "Añadir el canal duplicó vídeos");
+
+  win.localStorage.lt_top = "0";
+  win.localStorage.lt_unrev = "0";
+  win.location.hash = "#/channel/outside";
+  const menu = await waitFor(() => doc.querySelector('[data-id="z"] [data-menu="z"]'), "menú de vídeo");
+  menu.click();
+  doc.querySelector('#popmenu [data-act="playlist"]').click();
+  (await waitFor(() => doc.querySelector(`[data-playlist-id="${id}"]`), "selector desde menú")).click();
+  await waitFor(() => !doc.querySelector(".playlist-dialog"), "vídeo añadido desde menú");
+  check((await detail(id)).items.includes("z"), "El menú no añadió el vídeo");
+
+  win.location.hash = "#/watch/a";
+  await waitFor(() => doc.querySelector("#bPlaylist"), "botón de lista del reproductor");
+  doc.querySelector("#bPlaylist").click();
+  const inline = await waitFor(() => doc.querySelector("#playlistNewName"), "crear lista desde reproductor");
+  inline.value = "Desde reproductor";
+  inline.closest("form").querySelector('button[type="submit"]').click();
+  await waitFor(() => !doc.querySelector(".playlist-dialog"), "lista creada desde reproductor");
+  const allLists = (await fetch("/api/playlists").then(r => r.json())).items;
+  const second = allLists.find(item => item.name === "Desde reproductor");
+  check(second && JSON.stringify((await detail(second.id)).items) === JSON.stringify(["a"]),
+    "Crear y añadir desde el reproductor no guardó el vídeo");
+
+  win.location.hash = "#/playlists/" + second.id;
+  await waitFor(() => doc.querySelector("#playlistTitle")?.textContent === "Desde reproductor", "segunda lista");
+  win.confirm = () => true;
+  doc.querySelector("#playlistDelete").click();
+  await waitFor(() => win.location.hash === "#/playlists" && doc.querySelector("#newPlaylist"), "eliminar lista");
+  check(!(await fetch("/api/playlists").then(r => r.json())).items.some(item => item.id === second.id),
+    "La lista no se eliminó");
+  check((await fetch("/api/video/a").then(r => r.json())).video.id === "a",
+    "Eliminar una lista borró su vídeo");
+
+  win.location.hash = "#/playlists/" + id;
+  await waitFor(() => doc.querySelectorAll(".playlist-entry").length === expected.length + 1, "contenido de lista");
+  doc.querySelector('[data-video-id="z"] [data-move="-1"]').click();
+  await waitFor(async () => {
+    const items = (await detail(id)).items;
+    return items.indexOf("z") === items.length - 2;
+  }, "orden modificado");
+  await waitFor(() => !doc.querySelector('[data-video-id="z"] [data-move="-1"]').disabled, "orden actualizado");
+  doc.querySelector('[data-video-id="u"] [data-remove]').click();
+  await waitFor(async () => !(await detail(id)).items.includes("u"), "vídeo quitado");
+  await waitFor(() => !doc.querySelector('[data-video-id="u"]'), "interfaz actualizada");
+  doc.querySelector("#playlistRename").click();
+  const renameInput = await waitFor(() => doc.querySelector("#playlistName"), "renombrar");
+  renameInput.value = "Lista & nueva";
+  renameInput.closest("form").querySelector('button[type="submit"]').click();
+  await waitFor(() => doc.querySelector("#playlistTitle")?.textContent === "Lista & nueva", "nombre actualizado");
+
+  saved = await detail(id);
+  const startIndex = saved.items.indexOf("b");
+  check(startIndex > 0 && startIndex < saved.items.length - 1, "La prueba necesita un vídeo intermedio");
+  doc.querySelector('[data-video-id="b"] .card a.title').click();
+  await waitFor(() => videoId(win) === "b" &&
+    doc.querySelector("#relTitle")?.textContent.includes(`${startIndex + 1} de ${saved.items.length}`), "reproducción desde vídeo");
+  check(win.location.hash.includes("pl=1") && playlist(win).i === startIndex &&
+    playlist(win).savedPlaylistId === id && playlist(win).stopAtEnd &&
+    JSON.stringify(playlist(win).items.map(item => item.id)) === JSON.stringify(saved.items),
+    "La reproducción no conserva el orden y la posición");
+  check(win.sessionStorage.lt_origin === "Lista & nueva", "Se perdió el nombre de la lista");
+  const shown = [...doc.querySelectorAll("#relList .rel")].map(row => row.dataset.id);
+  check(shown[0] === "b" && shown[1] === saved.items[startIndex + 1] &&
+    shown.every(video => saved.items.includes(video)), "La vista previa incluye vídeos externos");
+
+  const beforeCheerFetch = win.fetch.bind(win);
+  let cheerRequest = null;
+  win.fetch = (url, options) => {
+    if (typeof url === "string" && url.startsWith("/api/cheerpick")) {
+      cheerRequest = JSON.parse(options.body);
+      return Promise.resolve(jsonResponse(win, { ok: false, error: "Sin candidatos" }));
+    }
+    return beforeCheerFetch(url, options);
+  };
+  win.localStorage.lt_csec = "2";
+  win.localStorage.lt_cauto = "1";
+  await waitFor(() => cheerRequest, "Cheers de la lista guardada");
+  win.localStorage.lt_cauto = "0";
+  win.fetch = beforeCheerFetch;
+  check(JSON.stringify(cheerRequest.ids) === JSON.stringify(saved.items), "Cheers utilizó vídeos ajenos a la lista");
+
+  doc.querySelector("#bMulti").click();
+  const secondary = await waitFor(() => {
+    const node = doc.querySelector("iframe[data-secondary-watch]");
+    return node?.contentDocument?.querySelector("#vid") ? node : null;
+  }, "multisplit de lista guardada");
+  const secondaryPlaylist = JSON.parse(secondary.dataset.playlist);
+  check(secondaryPlaylist.savedPlaylistId === id && secondaryPlaylist.stopAtEnd &&
+    JSON.stringify(secondaryPlaylist.items.map(item => item.id)) === JSON.stringify(saved.items),
+    "El secundario perdió la lista guardada");
+  check([...secondary.contentDocument.querySelectorAll("#relList .rel")]
+    .every(row => saved.items.includes(row.dataset.id)), "El secundario muestra vídeos externos");
+  const oldSecondaryId = videoId(secondary.contentWindow);
+  secondary.contentDocument.querySelector("#bTop").click();
+  await waitFor(() => videoId(secondary.contentWindow) &&
+    videoId(secondary.contentWindow) !== oldSecondaryId && secondary.contentDocument.querySelector("#vid"),
+    "renombrado del secundario");
+  const renamedSecondaryId = videoId(secondary.contentWindow);
+  await waitFor(() => playlist(win).items.some(item => item.id === renamedSecondaryId) &&
+    !playlist(win).items.some(item => item.id === oldSecondaryId), "lista sincronizada tras renombrar");
+  saved = await detail(id);
+  check(saved.items.includes(renamedSecondaryId) && !saved.items.includes(oldSecondaryId),
+    "La lista guardada no conservó el vídeo renombrado");
+  doc.querySelector("#secondaryClose").click();
+
+  doc.querySelector("#vid").dispatchEvent(new win.Event("ended"));
+  await waitFor(() => doc.querySelector("#endcard").style.display === "flex", "fin del vídeo");
+  doc.querySelector("#endcard a").click();
+  await waitFor(() => videoId(win) === saved.items[startIndex + 1] &&
+    doc.querySelector("#relTitle")?.textContent.includes(`${startIndex + 2} de ${saved.items.length}`), "siguiente vídeo");
+
+  win.localStorage.lt_auto = "1";
+  win.location.hash = "#/playlists/" + id;
+  const lastId = saved.items[saved.items.length - 1];
+  (await waitFor(() => doc.querySelector(`[data-video-id="${lastId}"] .card a.title`), "último vídeo")).click();
+  await waitFor(() => videoId(win) === lastId &&
+    doc.querySelector("#relTitle")?.textContent.includes(`${saved.items.length} de ${saved.items.length}`), "fin de la lista");
+  const lastHash = win.location.hash;
+  doc.querySelector("#vid").dispatchEvent(new win.Event("ended"));
+  await waitFor(() => doc.querySelector("#toast")?.textContent.includes("Fin de la lista"), "aviso de fin");
+  check(win.location.hash === lastHash && doc.querySelector("#endcard").style.display !== "flex",
+    "Al terminar se reprodujo un vídeo externo");
+  win.localStorage.lt_auto = "0";
+
+  const originalFetch = win.fetch.bind(win);
+  win.fetch = (url, options) => url === "/api/playlists/add-video"
+    ? Promise.reject(new Error("Fallo de prueba")) : originalFetch(url, options);
+  doc.querySelector("#bPlaylist").click();
+  (await waitFor(() => doc.querySelector(`[data-playlist-id="${id}"]`), "lista para error")).click();
+  await waitFor(() => doc.querySelector(".playlist-error")?.textContent.includes("Fallo de prueba"), "error visible");
+  check(doc.querySelector(".playlist-dialog"), "El error cerró el diálogo");
+  doc.querySelector(".playlist-dialog [data-modal-close]").click();
+  win.fetch = originalFetch;
+
+  win.fetch = async (url, options) => {
+    const response = await originalFetch(url, options);
+    if (typeof url !== "string" || !url.startsWith("/api/playlist?")) return response;
+    const params = new URL(url, win.location.origin).searchParams;
+    const result = await response.json();
+    result.playlist.count++;
+    if (params.get("ids") !== "1") result.items.push({ id: "missing", video: null });
+    return jsonResponse(win, result);
+  };
+  win.location.hash = "#/playlists/" + id;
+  await waitFor(() => doc.querySelector('[data-video-id="missing"] .playlist-missing'), "vídeo no disponible");
+  check(doc.querySelector("#playlistSummary").textContent.includes("no disponible"), "No se indicó el vídeo ausente");
+  doc.querySelector("#playlistPlay").click();
+  await waitFor(() => videoId(win) === saved.items[0] && doc.querySelector("#vid"), "reproducción sin vídeo ausente");
+  check(!playlist(win).items.some(item => item.id === "missing"), "Se intentó reproducir un vídeo ausente");
+  check(doc.querySelector("#toast").textContent.includes("Se omiten"), "No se notificó el vídeo ausente");
+
+  win.fetch = originalFetch;
+  win.location.hash = "#/playlists/" + id;
+  await waitFor(() => doc.querySelector("#playlistTitle")?.textContent === "Lista & nueva", "lista persistente");
+  const largeIds = ["a", ...Array.from({ length: 10002 }, (_, index) => "bulk-" + index)];
+  const offsets = [];
+  let changed = true;
+  win.fetch = (url, options) => {
+    if (typeof url === "string" && url.startsWith("/api/playlist?")) {
+      const params = new URL(url, win.location.origin).searchParams;
+      if (params.get("ids") === "1") {
+        const offset = Number(params.get("offset"));
+        offsets.push(offset);
+        return Promise.resolve(jsonResponse(win, {
+          ok: true, playlist: { id, name: "Lista grande", revision: changed && offset ? 2 : 1, count: largeIds.length, available: largeIds.length },
+          library_version: 1, items: largeIds.slice(offset, offset + 10000),
+        }));
+      }
+    }
+    if (url === "/api/playlist-video-cards") {
+      const ids = JSON.parse(options.body).ids;
+      return Promise.resolve(jsonResponse(win, { ok: true, items: ids.map(video => ({
+        id: video, title: video, channel: "visible", duration: 120, progress: 0, views: 0, wsec: 0, mtime: 1,
+      })) }));
+    }
+    return originalFetch(url, options);
+  };
+  doc.querySelector("#playlistPlay").click();
+  await waitFor(() => doc.querySelector("#playlistError")?.textContent.includes("ha cambiado"), "cambio durante la carga");
+  check(win.location.hash === "#/playlists/" + id, "Se reprodujo una lista incompleta tras un cambio");
+  changed = false;
+  offsets.length = 0;
+  doc.querySelector("#playlistPlay").click();
+  await waitFor(() => videoId(win) === "a" &&
+    doc.querySelector("#relTitle")?.textContent.includes(`1 de ${largeIds.length}`), "reproducción de lista grande");
+  check(JSON.stringify(offsets) === JSON.stringify([0, 10000]), "No se paginó la lista grande");
+  check(playlist(win).items.length === largeIds.length &&
+    playlist(win).items.every((item, index) => item.id === largeIds[index]), "La lista grande quedó truncada");
+  check(doc.querySelectorAll("#relList .rel").length === 41, "La vista previa no contiene los siguientes 40 vídeos");
+
+  frame.remove();
+}
+let finished = false;
+const watchdog = setTimeout(() => finish("failed", "Tiempo agotado en la prueba de listas"), 35000);
+function finish(status, message) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(watchdog);
+  output.dataset.status = status;
+  output.textContent = message;
+}
+run().then(() => finish("passed", "Listas guardadas: creación, edición, canales y reproducción correctas"))
+  .catch(error => finish("failed", error.stack || String(error)));
+</script>
+</body>
+</html>

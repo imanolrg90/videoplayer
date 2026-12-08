@@ -3,6 +3,14 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
   document.title = "Repetidos - LocalTube";
   view.innerHTML = '<div class="page dup-page"><div class="h2">Vídeos y fotos repetidos</div><section class="dup-progress" id="dupProgress"><div class="dup-progress-head"><b id="dupPhase">Preparando búsqueda...</b><span class="dup-head-actions"><button class="btn dup-pause" id="dupPause" type="button">⏸ Pausar</button><span id="dupPercent">0%</span></span></div><div class="dup-progress-track"><i id="dupProgressBar"></i></div><div class="dup-progress-detail" id="dupDetail"></div><div class="dup-progress-current" id="dupCurrent"></div><div class="dup-workers" id="dupWorkers"></div></section><section class="dup-rescan"><form id="dupRescanForm"><label for="dupRescanFolder">🔁 Repetir una carpeta entera</label><select id="dupRescanFolder"><option value="">Cargando carpetas…</option></select><button class="btn" type="submit" id="dupRescanBtn" title="Analiza ahora desde cero todos los archivos de la carpeta elegida y sus subcarpetas">Repetir carpeta</button></form><p class="dup-rescan-hint">Inicia ahora un nuevo análisis de todos los archivos de la carpeta elegida, incluidas sus subcarpetas.</p><div class="dup-rescan-status" id="dupRescanStatus" aria-live="polite"></div></section><p class="dup-status" id="dupStatus"></p><div class="dup-status" id="dupReview"></div><div class="dup-groups" id="dupGroups"></div><details class="dup-dismissed" id="dupDismissedBox" hidden><summary id="dupDismissedSum"></summary><div id="dupDismissedList"></div></details><section class="dup-inventory"><div class="dup-inventory-head"><div><h2>Todos los archivos analizados</h2><p>Ordena por cualquier columna. Los SHA-256 no calculados aparecen como pendientes.</p></div><label>Filas por página <select id="dupPageSize"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option></select></label></div><form class="dup-search" id="dupSearchForm"><button type="submit" title="Buscar" aria-label="Buscar">🔍</button><input type="search" id="dupSearch" placeholder="Buscar por nombre, carpeta o hash..." autocomplete="off"></form><div class="dup-table-wrap" id="dupTable"></div><div class="dup-pager" id="dupPager"></div></section></div>';
   const progress = $("#dupProgress"), phase = $("#dupPhase");
+  progress.insertAdjacentHTML("afterend", `<section class="dup-rescan dup-worker-settings">
+    <form id="dupWorkerForm">
+      <label for="dupWorkerCount">Hilos de análisis</label>
+      <input id="dupWorkerCount" type="number" min="1" max="32" step="1" required disabled>
+      <button class="btn" type="submit" id="dupWorkerSave" disabled>Guardar</button>
+    </form>
+    <p class="dup-rescan-hint">Entre 1 y 32. Se aplica en la siguiente pasada; más hilos consumen más recursos.</p>
+  </section>`);
   const progressToggle = document.createElement("button");
   progressToggle.type = "button";
   progressToggle.id = "dupProgressToggle";
@@ -13,7 +21,9 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
   progressToggle.append(phase);
   progress.classList.add("is-collapsed");
   let alive = true, busy = false, pausedNow = false, reviewRunning = false, lastReprocess = {};
+  let workersDirty = false, workersSaving = false;
   let timer, lastGroupsScan = -1, lastGroupFetch = 0, groupsBusy = false;
+  const pendingDeleteIds = new Set();
   const inventory = { page: 1, pageSize: 50, sort: "name", direction: "asc", q: "", request: 0, scan: -1, lastFetch: 0 };
   let searchTimer;
   const inventoryColumns = [
@@ -25,8 +35,10 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
     clearInterval(timer);
     clearTimeout(searchTimer);
     view.removeEventListener("input", onSearchInput);
+    view.removeEventListener("input", onWorkerInput);
     view.removeEventListener("submit", onSearchSubmit);
     view.removeEventListener("submit", onRescanSubmit);
+    view.removeEventListener("submit", onWorkerSubmit);
     view.removeEventListener("click", onClick);
     view.removeEventListener("change", onInventoryChange);
   });
@@ -109,8 +121,12 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
 
   function showGroups(groups, dismissed) {
     const host = $("#dupGroups");
+    const visibleGroups = groups.map(group => {
+      const files = group.files.filter(file => !pendingDeleteIds.has(file.id));
+      return { ...group, files, size: files.reduce((total, file) => total + file.size, 0) };
+    }).filter(group => group.files.length > 1);
     const restore = dismissed ? `<div class="dup-restore"><span>${dismissed} grupo${dismissed === 1 ? "" : "s"} descartado${dismissed === 1 ? "" : "s"}.</span> <button class="btn" type="button" data-duprestore>Restaurar descartados</button> <button class="btn" type="button" data-dupreview title="Compara a fondo, uno por uno, los pares descartados y recupera los que sí son repetidos">${reviewRunning ? "⏹ Detener revisión" : "🔎 Revisar descartados a fondo"}</button></div>` : "";
-    host.innerHTML = restore + (groups.length ? groups.map(g => `<section class="dup-group">
+    host.innerHTML = restore + (visibleGroups.length ? visibleGroups.map(g => `<section class="dup-group">
       <h3>${esc(g.match)} <small>${g.files.length} archivos · ${fmtSize(g.size)}</small>
         <button class="btn dup-compare" type="button" data-dupcompare title="Ver todos los archivos del grupo a la vez, a tamaño grande">🔍 Ver todos juntos</button>
         <button class="btn dup-keep" type="button" data-dupkeep="${g.files.map(f => esc(f.id)).join(",")}" title="Quiero conservarlos todos: no son repetidos y no volverán a proponerse, ni al revisar a fondo">✔ Conservar todos</button>
@@ -121,7 +137,9 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
         <div class="dup-actions"><button class="btn dup-play" data-dupplay="${esc(f.id)}" data-kind="${f.kind}" data-vid="${esc(f.vid || "")}" data-name="${esc(f.name)}">▶ Reproducir</button>
         <button class="btn dup-delete${f.id === g.recommended_delete ? " dup-delete-recommended" : ""}" data-dupdel="${esc(f.id)}"${f.id === g.recommended_delete ? ' title="Recomendado para borrar: conserva el archivo de mayor calidad y, en caso de empate, el más valorado"' : ""}>🗑 Papelera${f.id === g.recommended_delete ? " · recomendado" : ""}</button></div>
       </article>`).join("")}</div>
-    </section>`).join("") : '<div class="empty"><b>Aún no se han encontrado repetidos</b>La búsqueda compara vídeos idénticos, fragmentos de vídeo y fotos idénticas o visualmente parecidas. No borra ningún archivo automáticamente.</div>');
+    </section>`).join("") : pendingDeleteIds.size
+      ? '<div class="dup-status" role="status">Enviando archivo a la Papelera…</div>'
+      : '<div class="empty"><b>Aún no se han encontrado repetidos</b>Los vídeos idénticos se envían automáticamente a la papelera, conservando el más antiguo y su historial combinado. Los fragmentos coincidentes y las fotos se revisan manualmente.</div>');
   }
 
   function renderDismissed(packs) {
@@ -289,6 +307,11 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
       if (!alive) return;
       const st = r.status || {};
       updateProgress(st, r.playing);
+      if (!workersDirty && !workersSaving) $("#dupWorkerCount").value = r.workers;
+      if (!workersSaving) {
+        $("#dupWorkerCount").disabled = false;
+        $("#dupWorkerSave").disabled = false;
+      }
       const scanId = st.duplicate_last_scan || 0;
       if (inventory.scan !== scanId && scanId) {
         inventory.scan = scanId;
@@ -298,7 +321,7 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
         refreshInventory();
       }
       if (lastGroupsScan < 0 || scanId !== lastGroupsScan ||
-          (!st.duplicate_scanning && Date.now() - lastGroupFetch > 30000)) {
+          Date.now() - lastGroupFetch > (st.duplicate_scanning ? 5000 : 30000)) {
         refreshGroups();
       }
     } catch (error) {
@@ -488,26 +511,37 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
       return;
     }
     const button = e.target.closest("[data-dupdel]");
-    if (!button || !confirm(`¿Enviar este archivo a la papelera?\n\n${button.closest(".dup-file").querySelector(".dup-meta b").textContent}`)) return;
-    button.disabled = true;
-    let r;
+    if (!button) return;
+    const fileId = button.dataset.dupdel;
+    const group = button.closest(".dup-group");
+    const survivors = [...group.querySelectorAll("[data-dup-id]")]
+      .map(file => file.dataset.dupId)
+      .filter(id => id !== fileId);
+    pendingDeleteIds.add(fileId);
+    $("#dupGroups").querySelectorAll(".dup-file").forEach(file => {
+      if (file.dataset.dupId === fileId) file.remove();
+    });
+    $("#dupGroups").querySelectorAll(".dup-group").forEach(section => {
+      if (section.querySelectorAll("[data-dup-id]").length < 2) section.remove();
+    });
+    toast("Enviando archivo a la Papelera…");
     try {
-      const group = button.closest(".dup-group");
-      const survivors = [...group.querySelectorAll("[data-dup-id]")]
-        .map(file => file.dataset.dupId)
-        .filter(id => id !== button.dataset.dupdel);
-      r = await post("/api/duplicate-delete", { id: button.dataset.dupdel, survivors });
+      const r = await post("/api/duplicate-delete", { id: fileId, survivors });
+      pendingDeleteIds.delete(fileId);
+      if (!r.ok) {
+        toast("⚠ " + (r.error || "No se pudo enviar a la papelera"));
+      } else {
+        toast(r.transferred ? "Archivo a la papelera; datos sumados al duplicado que queda" : "Archivo enviado a la papelera");
+      }
     } catch (error) {
+      pendingDeleteIds.delete(fileId);
       console.error("No se pudo enviar el archivo a la papelera:", error);
       toast("⚠ No se pudo contactar con el servidor");
-      button.disabled = false;
-      return;
     }
-    if (!r.ok) { toast("⚠ " + (r.error || "No se pudo enviar a la papelera")); button.disabled = false; return; }
-    toast(r.transferred ? "Archivo a la papelera; datos sumados al duplicado que queda" : "Archivo enviado a la papelera");
     inventory.scan = -1;
-    await refreshInventory();
-    await refreshGroups();
+    lastGroupFetch = 0;
+    refreshInventory();
+    refreshGroups();
   }
   async function onInventoryChange(e) {
     if (e.target.id !== "dupPageSize") return;
@@ -533,6 +567,33 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
     e.preventDefault();
     applySearch();
   }
+  function onWorkerInput(e) {
+    if (e.target.id === "dupWorkerCount") workersDirty = true;
+  }
+  async function onWorkerSubmit(e) {
+    if (e.target.id !== "dupWorkerForm") return;
+    e.preventDefault();
+    const input = $("#dupWorkerCount"), button = $("#dupWorkerSave");
+    const workers = Number(input.value);
+    if (!input.value || !Number.isInteger(workers) || workers < 1 || workers > 32) {
+      toast("⚠ El número de hilos debe ser un entero entre 1 y 32");
+      return;
+    }
+    workersSaving = true;
+    input.disabled = button.disabled = true;
+    try {
+      const r = await post("/api/duplicate-workers", { workers });
+      if (!r.ok) throw new Error(r.error || "No se pudo guardar");
+      input.value = r.workers;
+      workersDirty = false;
+      toast("Hilos guardados; se aplicarán en la siguiente pasada");
+    } catch (error) {
+      toast("⚠ " + error.message);
+    } finally {
+      workersSaving = false;
+      input.disabled = button.disabled = false;
+    }
+  }
   async function onRescanSubmit(e) {
     if (e.target.id !== "dupRescanForm") return;
     e.preventDefault();
@@ -552,8 +613,10 @@ export async function duplicatesPage({ $, ago, api, cleanups, esc, fmtSize, post
     }
   }
   view.addEventListener("input", onSearchInput);
+  view.addEventListener("input", onWorkerInput);
   view.addEventListener("submit", onSearchSubmit);
   view.addEventListener("submit", onRescanSubmit);
+  view.addEventListener("submit", onWorkerSubmit);
   view.addEventListener("change", onInventoryChange);
   view.addEventListener("click", onClick);
   timer = setInterval(refresh, 1500);

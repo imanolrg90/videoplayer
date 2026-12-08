@@ -1,6 +1,6 @@
-export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topOn, unrevOn, view }) {
+export async function splitsPage({ $, api, cleanups, compatibleOn, esc, hdLabel, hdLevel, hdOn, ico, post, toast, topOn, unrevOn, view }) {
   document.title = "Splits - LocalTube";
-  view.innerHTML = '<div class="spwrap"><div class="sphead"><div class="h2">Splits <small>tnsnames' + (topOn() ? ' \u00b7 solo TOP' : '') + (unrevOn() ? ' \u00b7 sin revisar' : '') + '</small></div><div class="spbtns"><button class="btn" id="spKeys" title="Atajos de teclado (?)">' + ico("keyboard") + '</button><button class="btn" id="spCfg">' + ico("gear") + 'Configurar</button><button class="btn primary" id="spFs">' + ico("full") + 'Pantalla completa</button></div></div><div class="sppanel" id="spPanel" hidden></div><div class="spgrid" id="spGrid"></div></div>';
+  view.innerHTML = '<div class="spwrap"><div class="sphead"><div class="h2">Splits <small>tnsnames' + (topOn() ? ' \u00b7 solo TOP' : '') + (unrevOn() ? ' \u00b7 sin revisar' : '') + (hdOn() ? ' \u00b7 ' + hdLabel() : '') + (compatibleOn() ? ' \u00b7 C+' : '') + '</small></div><div class="spbtns"><button class="btn" id="spKeys" title="Atajos de teclado (?)">' + ico("keyboard") + '</button><button class="btn" id="spCfg">' + ico("gear") + 'Configurar</button><button class="btn primary" id="spFs">' + ico("full") + 'Pantalla completa</button></div></div><div class="sppanel" id="spPanel" hidden></div><div class="spgrid" id="spGrid"></div></div>';
   const info = await api("/api/splits");
   const folders = info.folders;
   if (!folders.length) { $("#spGrid").innerHTML = '<div class="empty">No existe la carpeta tnsnames en las rutas indexadas.</div>'; return; }
@@ -18,12 +18,12 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
   cleanups.push(() => { dead = true; cells.forEach(c => c.stop()); document.removeEventListener("keydown", onKey); document.removeEventListener("visibilitychange", onVis); });
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-  function makeCell(el, fl, items, idx) {
+  function makeCell(el, fl, items, idx, icons) {
     const st = { q: [], timer: null, items: null, fails: 0, hist: [], pos: -1, cur: null, busy: false, paused: false, hidden: false, wasPaused: false };
-    el.innerHTML = `<div class="spmedia"></div><div class="sppause">${ico("pause")}</div><div class="spcnt"></div><div class="spflags"><span class="spstar">${ico("star")}</span><span class="sphype">${ico("hype")}</span><span class="splike">${ico("like")}</span></div><div class="splabel"></div><div class="sptl"><div class="spfill"></div><span class="sptm"></span></div><div class="spbar"><button data-a="snd" title="Sonido (M)">${ico("mute")}</button><button data-a="prev" title="Anterior (\u2190)">${ico("prev")}</button><button data-a="next" title="Siguiente (\u2192)">${ico("next")}</button><button data-a="fit" title="Ajustar / rellenar">${ico(fitPref[idx] ? "shrink" : "expand")}</button><button data-a="top" title="TOP (escribe/quita TOP delante)">${ico("star")}</button><button data-a="hype" title="HYPE (escribe/quita HYPE delante)">${ico("hype")}</button><button data-a="like" title="Me gusta">${ico("like")}</button><button data-a="del" title="Borrar">${ico("trash")}</button></div>`;
+    el.innerHTML = `<div class="spmedia"></div><div class="sppause">${ico("pause")}</div><div class="spcnt"></div><div class="spflags"><span class="spstar">${ico("star")}</span><span class="sphype">${ico("hype")}</span><span class="splike">${ico("like")}</span></div><img class="spicon" alt="" hidden><div class="splabel"></div><div class="sptl"><div class="spfill"></div><span class="sptm"></span></div><div class="spbar"><button data-a="snd" title="Sonido (M)">${ico("mute")}</button><button data-a="prev" title="Anterior (\u2190)">${ico("prev")}</button><button data-a="next" title="Siguiente (\u2192)">${ico("next")}</button><button data-a="fit" title="Ajustar / rellenar">${ico(fitPref[idx] ? "shrink" : "expand")}</button><button data-a="top" title="TOP (escribe/quita TOP delante)">${ico("star")}</button><button data-a="hype" title="HYPE (escribe/quita HYPE delante)">${ico("hype")}</button><button data-a="like" title="Me gusta">${ico("like")}</button><button data-a="del" title="Borrar">${ico("trash")}</button></div>`;
     el.classList.toggle("cover", !!fitPref[idx]);
-    const box = el.querySelector(".spmedia"), lab = el.querySelector(".splabel"), cnt = el.querySelector(".spcnt"), tl = el.querySelector(".sptl"), fill = tl.querySelector(".spfill"), tm = tl.querySelector(".sptm"), topB = el.querySelector('[data-a="top"]'), hypeB = el.querySelector('[data-a="hype"]'), likeB = el.querySelector('[data-a="like"]'), sndB = el.querySelector('[data-a="snd"]');
-    let muted = true, actT = null, pre = null;
+    const box = el.querySelector(".spmedia"), badge = el.querySelector(".spicon"), lab = el.querySelector(".splabel"), cnt = el.querySelector(".spcnt"), tl = el.querySelector(".sptl"), fill = tl.querySelector(".spfill"), tm = tl.querySelector(".sptm"), topB = el.querySelector('[data-a="top"]'), hypeB = el.querySelector('[data-a="hype"]'), likeB = el.querySelector('[data-a="like"]'), sndB = el.querySelector('[data-a="snd"]');
+    let muted = true, actT = null, pre = null, fileAction = Promise.resolve(), deleting = null, iconItem = null;
     const wake = () => { el.classList.add("act"); clearTimeout(actT); actT = setTimeout(() => el.classList.remove("act"), 2000); };
     el.addEventListener("pointermove", wake);
     // Con el cursor encima se congela la cuenta atrás (y el final de vídeo) para no perder el elemento
@@ -47,12 +47,35 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
     const nameOf = it => decodeURIComponent(it.u.split("/").slice(3).join("/"));
     const isTopIt = it => /(^|\/)TOP /i.test(nameOf(it));
     const isHypeIt = it => /(^|\/)(TOP )?HYPE /i.test(nameOf(it));
+    function showIcon(it) {
+      if (iconItem === it) return;
+      iconItem = it;
+      badge.hidden = true;
+      badge.onload = badge.onerror = null;
+      badge.removeAttribute("src");
+      el.classList.remove("has-icon");
+      if (!it) return;
+      const key = it.u.split("/").slice(0, 4).join("/");
+      const remaining = (icons[key] || []).slice();
+      const tryNext = () => {
+        if (iconItem !== it || !remaining.length) return;
+        const src = remaining.splice(Math.floor(Math.random() * remaining.length), 1)[0];
+        badge.onload = () => { if (iconItem === it) { badge.hidden = false; el.classList.add("has-icon"); } };
+        badge.onerror = () => {
+          if (iconItem !== it) return;
+          console.error("No se pudo cargar el icono del split:", src);
+          tryNext();
+        };
+        badge.src = src;
+      };
+      tryNext();
+    }
     function setCnt() {
       const tot = st.items.length;
       cnt.textContent = Math.max(1, Math.min(tot, tot - st.q.length - (st.hist.length - 1 - st.pos))) + "/" + tot + " \u00b7 \uD83D\uDC41 " + ((st.cur && st.cur.n) || 0) + (st.cur && st.cur.like ? " \u00b7 \uD83D\uDC4D " + new Date(st.cur.like * 1000).toLocaleDateString("es-ES") : "");
     }
     async function countView(it) {
-      const r = await post("/api/split_file", { u: it.u, action: "view" });
+      const r = await fileAct(it, "view");
       if (r.ok) { it.n = r.views; if (st.cur === it) setCnt(); }
     }
     const fmtT = s => { s = Math.floor(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -77,7 +100,7 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
     }
     async function onLike() {
       const it = st.cur; if (!it) return;
-      const r = await post("/api/split_file", { u: it.u, action: "like" });
+      const r = await fileAct(it, "like");
       if (!r.ok) { toast && toast(r.error || "No se pudo"); return; }
       it.like = r.like || null;
       if (st.cur === it) markLike(it);
@@ -122,10 +145,15 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
       setTimeout(() => { if (m.isConnected && m.classList.contains("on")) box.querySelectorAll(".ghost").forEach(x => x.remove()); }, 180);
       preload();
     };
-    async function fileAct(it, action) {
-      const r = await post("/api/split_file", { u: it.u, action });
-      if (r.ok && r.u) it.u = r.u;
-      return r;
+    function fileAct(it, action) {
+      // Serializa las acciones para no usar la ruta anterior a un renombrado.
+      const run = async () => {
+        const r = await post("/api/split_file", { u: it.u, action });
+        if (r.ok && r.u) it.u = r.u;
+        return r;
+      };
+      fileAction = fileAction.then(run, run);
+      return fileAction;
     }
     async function markRwd(it) {
       if (!it || /rwd/i.test(nameOf(it).split("/").pop())) return;
@@ -133,9 +161,9 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
       if (r.ok && st.cur === it) { lab.textContent = nameOf(it); }
     }
     async function load() {
-      if (!fl.length) { box.innerHTML = '<div class="spempty">Sin carpetas asignadas</div>'; return false; }
+      if (!fl.length) { showIcon(null); box.innerHTML = '<div class="spempty">Sin carpetas asignadas</div>'; return false; }
       if (!st.items) st.items = items;
-      if (!st.items.length) { box.innerHTML = '<div class="spempty">Sin contenido</div>'; return false; }
+      if (!st.items.length) { showIcon(null); box.innerHTML = '<div class="spempty">Sin contenido</div>'; return false; }
       st.q = shuffle(st.items.slice());
       if (cfg.sort === "least") st.q.sort((a, b) => (b.n || 0) - (a.n || 0));
       else if (cfg.sort === "most") st.q.sort((a, b) => (a.n || 0) - (b.n || 0));
@@ -153,6 +181,7 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
       disarm();
       st.paused = st.hidden; el.classList.toggle("paused", st.paused);
       st.cur = it;
+      showIcon(it);
       st.counted = false;
       setCnt();
       el.classList.toggle("isvid", it.k === "v");
@@ -166,7 +195,7 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
       if (it.k === "i") {
         m = reuse || document.createElement("img");
         m.onerror = () => fail();
-        m.onload = () => { st.fails = 0; reveal(m); countView(it).then(() => markRwd(it)); if (!st.paused) arm(cfg.dur * 1000); };
+        m.onload = () => { st.fails = 0; reveal(m); countView(it).then(() => { if (deleting !== it && st.items.includes(it)) return markRwd(it); }); if (!st.paused) arm(cfg.dur * 1000); };
       } else {
         m = reuse || document.createElement("video");
         m.muted = muted; m.playsInline = true; m.preload = "auto";
@@ -221,8 +250,10 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
     async function onDel() {
       const it = st.cur; if (!it || st.busy) return;
       st.busy = true;
+      deleting = it;
       try {
         release();
+        if (pre && pre.it === it) dropPre();
         const r = await fileAct(it, "delete");
         if (r.ok) {
           const rm = a => { const i = a.indexOf(it); if (i >= 0) a.splice(i, 1); };
@@ -230,7 +261,9 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
           const hi = st.hist.indexOf(it); if (hi >= 0) { st.hist.splice(hi, 1); if (hi <= st.pos) st.pos--; }
           st.cur = null;
         } else if (toast) toast(r.error || "No se pudo borrar");
-      } finally { st.busy = false; }
+      } catch (error) {
+        toast && toast("No se pudo borrar: " + error.message);
+      } finally { st.busy = false; deleting = null; }
       if (st.cur === null) { if (st.pos < st.hist.length - 1) { st.pos++; show(st.hist[st.pos]); } else { st.pos = st.hist.length - 1; go(1); } }
       else show(st.cur);
     }
@@ -248,7 +281,7 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
       next: () => go(1), prev: () => go(-1), paused: () => st.paused, setPaused: p => { if (st.cur && !st.hidden) setPaused(p); },
       muted: () => muted, setMuted, top: () => onTop("top"), hype: () => onTop("hype"), like: onLike, del: onDel,
       hide(h) { if (h === st.hidden) return; if (h) { st.wasPaused = st.paused; st.hidden = true; setPaused(true); } else { st.hidden = false; if (!st.wasPaused) setPaused(false); } },
-      stop() { const it = st.cur; release(false); dropPre(); clearTimeout(actT); if (it && it.k === "v") markRwd(it); },
+      stop() { const it = st.cur; release(false); showIcon(null); dropPre(); clearTimeout(actT); if (it && it.k === "v") markRwd(it); },
     };
   }
 
@@ -287,8 +320,11 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
     grid.innerHTML = Array.from({ length: n }, (_, i) => `<div class="spcell sploading" style="--d:${i * 0.12}s"><div class="spspin"></div><span>Leyendo carpetas\u2026</span></div>`).join("");
     const used = [...new Set(cfg.cells.slice(0, cfg.n).flat())];
     const filterShort = cfg.cells.slice(0, cfg.n).some((fl, i) => fl.length && kindOf(i) !== "i" && durFilter(i));
-    const all = used.length ? (await api("/api/splitmedia?f=" + encodeURIComponent(used.join("|")) + (topOn() ? "&top=1" : "") + (unrevOn() ? "&unrev=1" : "") + (filterShort ? "&durations=1" : ""))).items : [];
+    const data = used.length ? await api("/api/splitmedia?f=" + encodeURIComponent(used.join("|")) + (topOn() ? "&top=1" : "") + (unrevOn() ? "&unrev=1" : "") + (hdOn() ? "&hd=" + hdLevel() : "") + (filterShort ? "&durations=1" : "")) : { items: [], icons: {}, icon_errors: [] };
     if (dead) return;
+    if (data.error) { toast("No se pudieron cargar los splits: " + data.error); grid.innerHTML = '<div class="empty">No se pudieron cargar los splits.</div>'; return; }
+    const all = data.items, hasIconData = data.icons && Array.isArray(data.icon_errors);
+    const icons = hasIconData ? data.icons : {};
     const byF = {};
     all.forEach(it => (byF[decodeURIComponent(it.u.split("/")[3])] ||= []).push(it));
     const assigned = Array.from({ length: cfg.n }, () => []);
@@ -308,8 +344,12 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
       });
     }
     grid.innerHTML = Array.from({ length: n }, () => '<div class="spcell"></div>').join("");
-    cells = [...grid.children].map((el, i) => makeCell(el, cfg.cells[i] || [], assigned[i], i));
-    if (unknownDuration) toast("No se pudo obtener la duraci\u00f3n de algunos v\u00eddeos; se mantienen incluidos aunque el filtro de duraci\u00f3n est\u00e9 activo.");
+    cells = [...grid.children].map((el, i) => makeCell(el, cfg.cells[i] || [], assigned[i], i, icons));
+    const warnings = [];
+    if (!hasIconData) warnings.push("Reinicia LocalTube para mostrar los iconos en Splits.");
+    else if (data.icon_errors.length) warnings.push("No se pudieron leer algunos iconos: " + data.icon_errors[0]);
+    if (unknownDuration) warnings.push("No se pudo obtener la duraci\u00f3n de algunos v\u00eddeos; se mantienen incluidos aunque el filtro de duraci\u00f3n est\u00e9 activo.");
+    if (warnings.length) toast(warnings.join(" "));
   }
 
   function renderPanel() {
@@ -384,8 +424,8 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
   const toggleFs = () => { document.fullscreenElement ? document.exitFullscreen() : grid.requestFullscreen && grid.requestFullscreen(); };
   $("#spFs").onclick = toggleFs;
   $("#spCfg").onclick = () => { panel.hidden = !panel.hidden; if (!panel.hidden) renderPanel(); };
-  const KEYS = [[["Espacio"], "Pausar / reanudar todos"], [["N"], "Siguiente en todos"], [["1", "\u2013", "9"], "Siguiente en ese split"], [["\u2190", "\u2192"], "Anterior / siguiente (split bajo el rat\u00f3n)"], [["M"], "Sonido del split bajo el rat\u00f3n (fuera de ellos: silenciar todos)"], [["F"], "Pantalla completa"], [["Clic"], "Pausar ese split"], [["Doble clic"], "Siguiente en ese split"], [["?"], "Mostrar / ocultar esta ayuda"]];
-  const KEYS1 = [[["A"], "Anterior (solo con 1 split)"], [["S"], "Siguiente (solo con 1 split)"], [["T"], "TOP (solo con 1 split)"], [["H"], "HYPE (solo con 1 split)"], [["G"], "Me gusta (solo con 1 split)"], [["B"], "Borrar (solo con 1 split)"]];
+  const KEYS = [[["Espacio"], "Pausar / reanudar todos"], [["N"], "Siguiente en todos"], [["1", "\u2013", "9"], "Siguiente en ese split"], [["\u2190", "\u2192"], "Anterior / siguiente (split bajo el rat\u00f3n)"], [["B"], "Borrar (split bajo el rat\u00f3n; con 1 split, no hace falta)"], [["M"], "Sonido del split bajo el rat\u00f3n (fuera de ellos: silenciar todos)"], [["F"], "Pantalla completa"], [["Clic"], "Pausar ese split"], [["Doble clic"], "Siguiente en ese split"], [["?"], "Mostrar / ocultar esta ayuda"]];
+  const KEYS1 = [[["A"], "Anterior (solo con 1 split)"], [["S"], "Siguiente (solo con 1 split)"], [["T"], "TOP (solo con 1 split)"], [["H"], "HYPE (solo con 1 split)"], [["G"], "Me gusta (solo con 1 split)"]];
   function toggleHelp(show) {
     const h = grid.querySelector(".sphelp");
     if (show === undefined) show = !h;
@@ -409,6 +449,7 @@ export async function splitsPage({ $, api, cleanups, esc, ico, post, toast, topO
     else if (/^[1-9]$/.test(k)) { const c = cells[+k - 1]; if (c) c.next(); }
     else if (k === "ArrowRight" && hov) { e.preventDefault(); hov.next(); }
     else if (k === "ArrowLeft" && hov) { e.preventDefault(); hov.prev(); }
+    else if ((k === "b" || k === "B") && hov) { e.preventDefault(); if (!e.repeat) hov.del(); }
     else if (k === "m" || k === "M") { if (hov) hov.setMuted(!hov.muted()); else cells.forEach(c => c.setMuted(true)); }
     else if (k === "?") toggleHelp();
     else if (k === "Escape") toggleHelp(false);

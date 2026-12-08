@@ -65,7 +65,8 @@ export function createMultiWatch({ $, VC, cleanups, curRoute, esc, renameStoredV
       }
       return null;
     };
-    const firstFree = () => freeFrom(multiWatch.items.findIndex(item => item.id === main.id) + 1);
+    const firstFree = () => freeFrom((activePlaylist?.bestMoments
+      ? activePlaylist.i : multiWatch.items.findIndex(item => item.id === main.id)) + 1);
     const choose = (item, resume = false) => {
       stop();
       multiWatch.playedSecondary.add(item.id);
@@ -75,8 +76,10 @@ export function createMultiWatch({ $, VC, cleanups, curRoute, esc, renameStoredV
       frame = document.createElement("iframe");
       frame.title = "Reproductor secundario";
       frame.dataset.secondaryWatch = "";
-      frame.dataset.playlist = JSON.stringify({ items: multiWatch.items, i: index, lim: 0,
-        channel: activePlaylist?.channel, stopAtEnd: activePlaylist?.stopAtEnd });
+      frame.dataset.playlist = JSON.stringify({ items: multiWatch.items, i: index, lim: activePlaylist?.bestMoments ? activePlaylist.lim : 0,
+        bestMoments: activePlaylist?.bestMoments,
+        channel: activePlaylist?.channel, savedPlaylistId: activePlaylist?.savedPlaylistId,
+        stopAtEnd: activePlaylist?.stopAtEnd });
       frame.dataset.side = JSON.stringify({ key: "pl", items: multiWatch.items });
       frame.dataset.origin = sessionStorage.lt_origin || "Misma lista";
       frame.allow = "autoplay; fullscreen; picture-in-picture";
@@ -139,7 +142,7 @@ export function createMultiWatch({ $, VC, cleanups, curRoute, esc, renameStoredV
     };
     const setItems = (list, listKey) => {
       if (multiWatch.key !== listKey || !multiWatch.items.some(item => item.id === main.id)) {
-        if (activePlaylist?.channel && multiWatch.key !== listKey) {
+        if ((activePlaylist?.channel || activePlaylist?.savedPlaylistId) && multiWatch.key !== listKey) {
           multiWatch.current = null;
           multiWatch.t = 0;
           multiWatch.paused = false;

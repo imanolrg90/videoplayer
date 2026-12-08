@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -99,6 +100,74 @@ class SplitsTests(unittest.TestCase):
         items = localtube.split_media(["clips"])
 
         self.assertEqual(items[0]["like"], 123.0)
+
+    def test_split_icons_are_grouped_by_root_and_folder(self):
+        photos = self.folder / "PHOTOS"
+        fotos = self.folder / "FoToS"
+        photos.mkdir()
+        fotos.mkdir()
+        (photos / "icono & ñ.ico").write_bytes(b"icon one")
+        (fotos / "segundo.ICO").write_bytes(b"icon two")
+        (self.folder / "outside.ico").write_bytes(b"outside")
+        (fotos / "ico bak").mkdir()
+        (fotos / "ico bak" / "old.ico").write_bytes(b"old")
+        (self.folder / "TOP clip_rwd.mp4").write_bytes(b"video")
+
+        other_root = self.root / "second"
+        other_photos = other_root / "tnsnames" / "clips" / "photos"
+        other_photos.mkdir(parents=True)
+        (other_photos / "otro.ico").write_bytes(b"other root")
+        outside = self.root / "outside" / "photos"
+        outside.mkdir(parents=True)
+        (outside / "not-allowed.ico").write_bytes(b"outside root")
+
+        with patch.object(localtube, "ROOTS", [str(self.root), str(other_root)]):
+            icons, errors = localtube.split_icons(["clips", "../outside"])
+            media = localtube.split_media(["clips"], top=True)
+
+        self.assertEqual(errors, [])
+        self.assertEqual({key: set(urls) for key, urls in icons.items()}, {
+            "/smedia/0/clips": {
+                "/icon-file/0/tnsnames/clips/PHOTOS/icono%20%26%20%C3%B1.ico",
+                "/icon-file/0/tnsnames/clips/FoToS/segundo.ICO",
+            },
+            "/smedia/1/clips": {"/icon-file/1/tnsnames/clips/photos/otro.ico"},
+        })
+        self.assertEqual(len(media), 1)
+        self.assertEqual(media[0]["k"], "v")
+        self.assertTrue(media[0]["u"].endswith("TOP%20clip_rwd.mp4"))
+
+    def test_split_icons_reflect_added_and_removed_icons(self):
+        photos = self.folder / "photos"
+        photos.mkdir()
+        icon = photos / "icon.ico"
+        self.assertEqual(localtube.split_icons(["clips"]), ({}, []))
+        icon.write_bytes(b"icon")
+        self.assertEqual(localtube.split_icons(["clips"])[0], {
+            "/smedia/0/clips": ["/icon-file/0/tnsnames/clips/photos/icon.ico"],
+        })
+        icon.unlink()
+        self.assertEqual(localtube.split_icons(["clips"]), ({}, []))
+
+    def test_split_icon_scan_reports_errors_and_keeps_other_icons(self):
+        photos = self.folder / "photos"
+        fotos = self.folder / "fotos"
+        photos.mkdir()
+        fotos.mkdir()
+        (fotos / "ok.ico").write_bytes(b"icon")
+        real_scandir = os.scandir
+
+        def scandir(path):
+            if os.path.normcase(os.fspath(path)) == os.path.normcase(str(photos)):
+                raise PermissionError("sin permiso")
+            return real_scandir(path)
+
+        with patch("localtube_services.splits.os.scandir", side_effect=scandir):
+            icons, errors = localtube.split_icons(["clips"])
+
+        self.assertEqual(icons, {"/smedia/0/clips": ["/icon-file/0/tnsnames/clips/fotos/ok.ico"]})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("sin permiso", errors[0])
 
     def test_deleting_split_duplicate_transfers_marks_and_history_to_survivor(self):
         source = self.folder / "TOP HYPE source_rwd.mp4"

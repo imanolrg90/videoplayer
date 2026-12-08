@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Mejores momentos del canal</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script>
+"use strict";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, message) {
+  const end = Date.now() + 10000;
+  while (Date.now() < end) {
+    const value = fn();
+    if (value) return value;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + message);
+}
+async function run() {
+  const invalid = await fetch("/api/channel-best-moments");
+  check(invalid.status === 400 && (await invalid.json()).error, "Falta validar el canal");
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow;
+  await waitFor(() => win.document.querySelector(".chips"), "inicio");
+  Object.defineProperty(win.HTMLVideoElement.prototype, "videoWidth", { configurable: true, get: () => 64 });
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  win.localStorage.lt_cauto = "1";
+  win.localStorage.lt_csec = "2";
+  win.localStorage.lt_rnd = "1";
+  win.localStorage.lt_cheer_start = "1";
+  win.localStorage.lt_auto = "0";
+  const list = () => JSON.parse(win.sessionStorage.lt_pl || "null");
+  const countdown = () => win.document.querySelector("#momentCountdown");
+  const escape = (options = {}) => el.dispatchEvent(new win.KeyboardEvent("keydown", {
+    key: "Escape", bubbles: true, cancelable: true, ...options,
+  }));
+  const channel = async name => {
+    win.location.hash = "#/channel/" + name;
+    await waitFor(() => win.document.querySelector(".chan-head h1")?.textContent === name &&
+      win.document.querySelector("#bestMomentsForm"), "canal " + name);
+    win.document.querySelector("#bestMoments").click();
+  };
+  const video = async index => {
+    await waitFor(() => list()?.i === index && win.document.querySelector("#relTitle")?.textContent.includes(
+      `${index + 1} de ${list().items.length}`) && win.document.querySelector("#vid"), "momento " + index);
+    const el = win.document.querySelector("#vid");
+    // El mock no carga metadatos: emitirlos aplica el inicio pendiente del reproductor.
+    el.dispatchEvent(new win.Event("loadedmetadata"));
+    check(Math.abs(el.currentTime - list().items[index].t) < 0.001, "Inicio incorrecto del momento " + index);
+    return el;
+  };
+  await channel("visible");
+  check(win.document.querySelector("#bestMomentSeconds").value === "20", "El valor predeterminado no es 20 s");
+  const originalFetch = win.fetch.bind(win);
+  let picks = 0, momentRequests = 0, fail = true, rankedMoments;
+  win.fetch = (url, options) => {
+    if (String(url).startsWith("/api/cheerpick")) picks++;
+    if (String(url).startsWith("/api/channel-best-moments")) {
+      momentRequests++;
+      if (fail) return Promise.reject(new Error("Fallo de momentos"));
+      return originalFetch(url, options).then(async response => {
+        rankedMoments = (await response.clone().json()).items.map(({ id, t }) => ({ id, t }));
+        return response;
+      });
+    }
+    return originalFetch(url, options);
+  };
+  const form = win.document.querySelector("#bestMomentsForm");
+  const input = win.document.querySelector("#bestMomentSeconds");
+  input.value = "0";
+  form.requestSubmit();
+  await sleep(100);
+  check(momentRequests === 0, "Se aceptaron cero segundos");
+  input.value = "7";
+  form.requestSubmit();
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("Fallo de momentos"), "error visible");
+  check(!form.querySelector("button").disabled, "No se puede reintentar tras el error");
+  fail = false;
+  const originalRandom = win.Math.random;
+  let el;
+  try {
+    win.Math.random = () => 0;
+    form.requestSubmit();
+    el = await video(0);
+  } finally {
+    win.Math.random = originalRandom;
+  }
+  const queue = list();
+  check(rankedMoments.length > 1, "Faltan momentos para comprobar el orden aleatorio");
+  check(JSON.stringify(queue.items) === JSON.stringify([...rankedMoments.slice(1), rankedMoments[0]]),
+    "La lista no se barajo despues de seleccionar los mejores momentos");
+  check(win.location.hash.includes(`/watch/${queue.items[0].id}?pl=1&t=${queue.items[0].t}`),
+    "La reproduccion no empieza por el primer momento barajado");
+  check(win.document.querySelector("#toast").textContent.includes("Solo hay 3 momentos"),
+    "No se avisa cuando hay menos de 50 momentos con historial");
+  check(!countdown().hidden && countdown().textContent.includes(
+    `${Math.ceil(Math.min(7, 120 - queue.items[0].t))} s`), "Falta la cuenta atras inicial");
+  check(queue.bestMoments && queue.lim === 7 && queue.stopAtEnd, "Configuracion de fragmentos incorrecta");
+  check(queue.items.length === 3 && new Set(queue.items.map(item => item.id)).size === 3 &&
+    queue.items.some(item => item.id === "b" && item.t === 0) &&
+    queue.items.some(item => item.id === "w" && item.t === 118.8) &&
+    queue.items.some(item => item.id === "a" && item.t === 36),
+    "No se eligio un unico momento por video, incluidos los asociados");
+  const bIndex = queue.items.findIndex(item => item.id === "b");
+  const row = [...win.document.querySelectorAll("#relList .rel")][bIndex];
+  row.querySelector("a.thumb").click();
+  el = await video(bIndex);
+  await sleep(2200);
+  check(picks === 0 && list().i === bIndex, "Cheers interrumpio los mejores momentos");
+  win.localStorage.lt_cauto = "0";
+  win.document.querySelector("#bMulti").click();
+  const secondary = await waitFor(() => {
+    const node = win.document.querySelector("iframe[data-secondary-watch]");
+    return node?.contentDocument?.querySelector("#vid") ? node : null;
+  }, "reproductor secundario");
+  const secondaryEscape = () => secondary.contentDocument.querySelector("#vid").dispatchEvent(
+    new secondary.contentWindow.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  secondaryEscape();
+  check(countdown().textContent.includes("detenido") && !el.paused,
+    "Esc desde el secundario no detiene la cuenta atras del principal");
+  secondaryEscape();
+  check(!countdown().textContent.includes("detenido"), "Esc desde el secundario no reanuda la cuenta atras");
+  win.document.querySelector("#secondaryClose").click();
+  // Empezar de nuevo con un orden fijo comprueba los cambios automaticos.
+  const ordered = [{ id: "w", t: 118.8 }, { id: "b", t: 0 }, { id: "a", t: 36 }];
+  const previous = el;
+  win.sessionStorage.lt_pl = JSON.stringify({ ...queue, items: ordered, i: 0 });
+  win.location.hash = "#/watch/w?pl=1&t=118.8";
+  await waitFor(() => win.document.querySelector("#vid") !== previous, "reinicio de la lista");
+  el = await video(0);
+  check(countdown().textContent.includes("2 s"), "La cuenta atras ignora el final cercano del video");
+  escape();
+  el.currentTime = 120;
+  el.dispatchEvent(new win.Event("timeupdate"));
+  el.dispatchEvent(new win.Event("ended"));
+  await sleep(100);
+  check(list().i === 0 && countdown().textContent.includes("detenido"),
+    "El final del video avanzo con la cuenta atras detenida");
+  escape();
+  el = await video(1);
+  check(countdown().textContent.includes("7 s"), "La cuenta atras no se reinicia en el siguiente momento");
+  el.currentTime = 2;
+  el.dispatchEvent(new win.Event("timeupdate"));
+  check(countdown().textContent.includes("5 s"), "La cuenta atras no sigue la reproduccion");
+  escape();
+  check(countdown().textContent.includes("detenido") && !el.paused, "Esc no detiene solo la cuenta atras");
+  escape({ repeat: true });
+  escape({ ctrlKey: true });
+  check(countdown().textContent.includes("detenido"), "La repeticion o Ctrl+Esc reanudaron la cuenta atras");
+  const modal = win.document.createElement("div");
+  modal.className = "cmodal";
+  win.document.body.append(modal);
+  escape();
+  modal.remove();
+  check(countdown().textContent.includes("detenido"), "Esc con una ventana abierta cambio la cuenta atras");
+  el.currentTime = 12;
+  el.dispatchEvent(new win.Event("timeupdate"));
+  check(list().i === 1 && countdown().textContent.includes("5 s"),
+    "La cuenta atras avanzo o cambio de momento mientras estaba detenida");
+  escape();
+  check(!countdown().textContent.includes("detenido") && countdown().textContent.includes("5 s"),
+    "Esc no reanuda con los segundos pendientes");
+  el.pause();
+  await sleep(100);
+  check(countdown().textContent.includes("5 s"), "La cuenta atras avanza con el video pausado");
+  await el.play();
+  el.currentTime = 16.99;
+  el.dispatchEvent(new win.Event("timeupdate"));
+  await sleep(100);
+  check(list().i === 1 && countdown().textContent.includes("1 s"),
+    "Se corto el fragmento antes de consumir los segundos pendientes");
+  el.currentTime = 17;
+  el.dispatchEvent(new win.Event("timeupdate"));
+  el = await video(2);
+  check(list().items[2].id === "a", "Se perdio el ultimo momento de la lista");
+  // La duracion se mide desde el momento seleccionado, no desde un seek manual.
+  el.currentTime = 38;
+  el.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  el.dispatchEvent(new win.Event("timeupdate"));
+  await sleep(100);
+  check(el.paused && list().i === 2 && win.location.hash.includes("/watch/a"),
+    "La lista no se detuvo al acabar el ultimo fragmento");
+  check(countdown().textContent === "Fin de los momentos", "La cuenta atras no indica el final de la lista");
+  win.document.querySelector("#bNext").click();
+  await sleep(100);
+  check(list().i === 2, "Siguiente salio de la lista");
+  await channel("outside");
+  // Filtro sin coincidencias: no debe iniciar una lista ni navegar.
+  win.localStorage.lt_hd = "4k";
+  win.document.querySelector("#bestMomentsForm").requestSubmit();
+  await waitFor(() => win.document.querySelector("#toast")?.textContent.includes("No hay momentos"), "canal sin momentos");
+  check(win.location.hash === "#/channel/outside", "Se navego sin momentos");
+}
+run().then(() => {
+  output.dataset.status = "passed";
+  output.textContent = "Mejores momentos: un momento por video, orden aleatorio, duracion y fin correctos";
+}).catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || String(error);
+}).finally(() => fetch("/__browser_result?" + new URLSearchParams({
+  status: output.dataset.status, message: output.textContent,
+})));
+</script>
+</body>
+</html>

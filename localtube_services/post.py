@@ -9,6 +9,8 @@ import threading
 import time
 from pathlib import Path
 
+from .catalog import COMBO_KEYS
+
 
 class PostService:
     def __init__(self, app):
@@ -25,6 +27,20 @@ class PostService:
             return app.cheer_pick(body)
         if path == "/api/playlist-video-cards":
             return app.playlist_video_cards(body.get("ids"))
+        if path == "/api/playlists/create":
+            return app.create_saved_playlist(body.get("name"))
+        if path == "/api/playlists/rename":
+            return app.rename_saved_playlist(body.get("playlist_id"), body.get("name"))
+        if path == "/api/playlists/delete":
+            return app.delete_saved_playlist(body.get("playlist_id"))
+        if path == "/api/playlists/add-video":
+            return app.add_saved_playlist_video(body.get("playlist_id"), body.get("video_id"))
+        if path == "/api/playlists/add-channel":
+            return app.add_saved_playlist_channel(body.get("playlist_id"), body.get("channel"))
+        if path == "/api/playlists/remove":
+            return app.remove_saved_playlist_video(body.get("playlist_id"), body.get("video_id"))
+        if path == "/api/playlists/move":
+            return app.move_saved_playlist_video(body.get("playlist_id"), body.get("video_id"), body.get("direction"))
         if path == "/api/video-channels":
             return app.save_video_channels(vid, body.get("channels"))
         if path == "/api/capture":
@@ -41,6 +57,8 @@ class PostService:
         elif path == "/api/duplicate-pause":
             app.status["duplicate_paused"] = bool(body.get("paused"))
             return {"ok": True, "paused": app.status["duplicate_paused"]}
+        elif path == "/api/duplicate-workers":
+            return app.set_duplicate_workers(body.get("workers"))
         elif path == "/api/duplicate-delete":
             survivors = body.get("survivors")
             return app.duplicate_delete(str(body.get("id") or ""),
@@ -134,7 +152,14 @@ class PostService:
             c.commit()
         elif path == "/api/cheer":
             t = max(0.0, float(body.get("t") or 0))
-            c.execute("INSERT INTO cheers(video_id, t, ts) VALUES(?,?,?)", (vid, t, time.time()))
+            raw_type = body.get("type")
+            if raw_type is not None:
+                if not str(raw_type).isdigit() or not c.execute(
+                    "SELECT 1 FROM cheer_types WHERE id=?", (int(raw_type),)
+                ).fetchone():
+                    return {"ok": False, "error": "El tipo de Cheer ya no existe"}
+                raw_type = int(raw_type)
+            c.execute("INSERT INTO cheers(video_id, t, ts, type) VALUES(?,?,?,?)", (vid, t, time.time(), raw_type))
             c.commit()
         elif path == "/api/cheer_type":
             c.execute("UPDATE cheers SET type=? WHERE id=? AND video_id=?",
@@ -176,6 +201,58 @@ class PostService:
                     c.execute("INSERT INTO cheer_types(name, pos, color) VALUES(?,?,?)", (name, i, color))
             c.commit()
             return {"ok": True, "ctypes": app.ctype_list()}
+        elif path == "/api/ccombos":
+            valid = {r[0] for r in c.execute("SELECT id FROM cheer_types")}
+            items = []
+            used_keys = set()
+            for x in (body.get("combos") or []):
+                name = str(x.get("name", "")).strip()[:30]
+                types = []
+                for t in x.get("types") or []:
+                    if isinstance(t, int) and t in valid and t not in types:
+                        types.append(t)
+                if name and len(types) >= 2:
+                    shortcut = x.get("shortcut", "")
+                    if not isinstance(shortcut, str):
+                        return {"ok": False, "error": "La tecla del combo no es válida"}
+                    shortcut = shortcut.lower()
+                    if shortcut and shortcut not in COMBO_KEYS:
+                        return {"ok": False, "error": "Esa tecla está reservada o no se puede asignar"}
+                    if shortcut and shortcut in used_keys:
+                        return {"ok": False, "error": "Esa tecla ya está asignada a otro combo"}
+                    if shortcut:
+                        used_keys.add(shortcut)
+                    items.append((x.get("id"), name, ",".join(map(str, types)), shortcut))
+            old = {r[0] for r in c.execute("SELECT id FROM cheer_combos")}
+            keep = {int(i) for i, _, _, _ in items if isinstance(i, int) and i in old}
+            for oid in old - keep:
+                c.execute("DELETE FROM cheer_combos WHERE id=?", (oid,))
+            for pos, (cid, name, types, shortcut) in enumerate(items):
+                if cid in keep:
+                    c.execute("UPDATE cheer_combos SET name=?, types=?, pos=?, shortcut=? WHERE id=?", (name, types, pos, shortcut, cid))
+                else:
+                    c.execute("INSERT INTO cheer_combos(name, types, pos, shortcut) VALUES(?,?,?,?)", (name, types, pos, shortcut))
+            c.commit()
+            return {"ok": True, "ccombos": app.ccombo_list()}
+        elif path == "/api/cheer_combo":
+            combo = next((x for x in app.ccombo_list() if x["id"] == int(body.get("combo") or 0)), None)
+            if not combo:
+                return {"ok": False, "error": "Ese combo ya no existe"}
+            types = combo["types"]
+            if body.get("hid"):
+                row = c.execute("SELECT t FROM cheers WHERE id=? AND video_id=?", (int(body["hid"]), vid)).fetchone()
+                if not row:
+                    return {"ok": False, "error": "No se encontró ese Cheer en este vídeo"}
+                t = row[0]
+                c.execute("UPDATE cheers SET type=? WHERE id=?", (types[0], int(body["hid"])))
+                types = types[1:]
+            else:
+                t = float(body.get("t") or 0)
+                if not math.isfinite(t) or t < 0:
+                    return {"ok": False, "error": "El segundo del Cheer no es válido"}
+            now = time.time()
+            c.executemany("INSERT INTO cheers(video_id, t, ts, type) VALUES(?,?,?,?)", [(vid, t, now, ty) for ty in types])
+            c.commit()
         elif path == "/api/cheer_del":
             c.execute("DELETE FROM cheers WHERE id=? AND video_id=?", (int(body.get("hid") or 0), vid))
             c.commit()
@@ -248,7 +325,9 @@ class PostService:
             c.execute("UPDATE hype SET video_id=? WHERE video_id=?", (nid, vid))
             c.execute("UPDATE cheers SET video_id=? WHERE video_id=?", (nid, vid))
             c.execute("UPDATE OR REPLACE heat SET video_id=? WHERE video_id=?", (nid, vid))
+            app._merge_video_logs(c, vid, nid)
             app._move_video_channels(c, vid, nid)
+            app._move_playlist_video(c, vid, nid)
             c.commit()
             app._invalidate_duplicate_groups()
             try:
@@ -305,6 +384,7 @@ class PostService:
             c.execute("UPDATE cheers SET video_id=? WHERE video_id=?", (nid, vid))
             c.execute("UPDATE OR REPLACE heat SET video_id=? WHERE video_id=?", (nid, vid))
             app._move_video_channels(c, vid, nid)
+            app._move_playlist_video(c, vid, nid)
             c.execute(
                 "INSERT OR REPLACE INTO move_history(ri, rel, moved_at) VALUES(?, ?, ?)",
                 (int(body.get("ri")), "/".join(parts), time.time()),
@@ -352,6 +432,7 @@ class PostService:
             if transfer_to:
                 app._merge_video_history(c, vid, transfer_to)
                 app._merge_split_path_metadata(c, row["path"], transfer_path)
+            app._remove_playlist_video(c, vid)
             for sql in ("DELETE FROM videos WHERE id=?", "DELETE FROM state WHERE video_id=?",
                         "DELETE FROM hype WHERE video_id=?", "DELETE FROM cheers WHERE video_id=?",
                         "DELETE FROM heat WHERE video_id=?", "DELETE FROM video_channels WHERE video_id=?"):

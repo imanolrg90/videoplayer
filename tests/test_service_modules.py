@@ -43,6 +43,21 @@ class ServiceModuleTests(unittest.TestCase):
         fragments = localtube._video_fragment_groups(videos)
         self.assertEqual([{row["file_id"] for row in group} for group in fragments], [{"short", "long"}])
 
+    def test_fragment_matching_when_exact_hash_is_not_known(self):
+        videos = [
+            {"file_id": "short", "sha256": "", "vhashes": hashes(SHORT_HASHES)},
+            {"file_id": "long", "sha256": "", "vhashes": hashes(LONG_HASHES)},
+        ]
+        self.assertEqual(
+            [{row["file_id"] for row in group} for group in localtube._video_fragment_groups(videos)],
+            [{"short", "long"}])
+        videos[1]["sha256"] = "known"
+        self.assertEqual(
+            [{row["file_id"] for row in group} for group in localtube._video_fragment_groups(videos)],
+            [{"short", "long"}])
+        videos[0]["sha256"] = videos[1]["sha256"] = "same"
+        self.assertEqual(localtube._video_fragment_groups(videos), [])
+
     def test_fragment_job_uses_entrypoint_and_shared_runtime_state(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

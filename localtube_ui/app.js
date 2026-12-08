@@ -6,6 +6,8 @@ import {
 import { createStatsPage } from "./pages/statistics.js";
 import { iconsPage as iconsPageModule } from "./pages/icons.js";
 import { duplicatesPage as duplicatesPageModule } from "./pages/duplicates.js";
+import { createSavedPlaylists } from "./pages/playlists.js";
+import { filteredPage as filteredPageModule } from "./pages/filtered.js";
 import { createMultiWatch } from "./player/multisplit.js";
 import { watchPage as watchPageModule } from "./player/watch.js";
 import { splitsPage as splitsPageModule } from "./pages/splits.js";
@@ -34,14 +36,18 @@ if (secondaryFrame) {
     renameStoredVideo(sessionStorage, "lt_side", oldId, newId);
   });
   document.addEventListener("keydown", e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA/.test(e.target.tagName) && e.target.type !== "range" ||
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.isContentEditable || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== "range" ||
         e.target.closest(".cmodal,.cropov")) return;
-    if (!/^[0-9hHcCsSrRyYqQwWbBnNjJkKlLmMfFtTiIñÑ,.<> ]$/.test(e.key) &&
-        !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+    const comboKey = [...window.parent.document.querySelectorAll("#cheerQuick [data-combo-key]")]
+      .some(button => button.dataset.comboKey && button.dataset.comboKey === e.key.toLowerCase());
+    if (!comboKey && !/^[0-9hHcCsSrRyYqQwWbBnNjJkKlLmMfFtTiIñÑ,.<> ]$/.test(e.key) &&
+        !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key) &&
+        !(e.key === "Escape" && (localStorage.lt_cauto === "1" ||
+          window.parent.document.querySelector("#momentCountdown:not([hidden])")))) return;
     const primary = window.parent.document.querySelector("#vid");
     if (!primary) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    primary.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, bubbles: true, cancelable: true }));
+    primary.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, repeat: e.repeat, bubbles: true, cancelable: true }));
   }, true);
   window.addEventListener("secondary-stop", () => cleanups.splice(0).forEach(f => f()));
 }
@@ -55,8 +61,8 @@ async function topVideo(v) {
   toast(r.top ? "★ Archivo renombrado con TOP" : "TOP quitado del nombre");
   return r;
 }
-async function deleteVideo(v) {
-  if (!confirm(`¿Borrar este vídeo del disco?\n\n${v.title}`)) return false;
+async function deleteVideo(v, { askConfirmation = true } = {}) {
+  if (askConfirmation && !confirm(`¿Borrar este vídeo del disco?\n\n${v.title}`)) return false;
   const r = await post("/api/delete", { id: v.id });
   if (!r.ok) { toast("⚠ " + (r.error || "Error")); return false; }
   toast("🗑 Vídeo borrado (enviado a la papelera)");
@@ -65,14 +71,22 @@ async function deleteVideo(v) {
 const RSORTS = [["", "Recomendados"], ["recent", "Más recientes"], ["views", "Más vistos"], ["hype", "Más hype"], ["bits", "Más bits"], ["longest", "Más largos"], ["shortest", "Más cortos"], ["leastviews", "Menos vistos"], ["mostwatched", "Más segundos vistos"], ["leastwatched", "Menos segundos vistos"], ["oldest", "Más antiguos"], ["random", "Aleatorio"]];
 const topOn = () => localStorage.lt_top === "1";
 const unrevOn = () => localStorage.lt_unrev === "1";
+const hdLevel = () => ["1", "4k"].includes(localStorage.lt_hd) ? localStorage.lt_hd : "0";
+const hdOn = () => hdLevel() !== "0";
+const compatibleOn = () => localStorage.lt_compatible === "1";
+const hdName = () => hdLevel() === "4k" ? "4K" : "1080p";
+const hdLabel = () => hdName() + "+";
 const ctSel = () => (localStorage.lt_ct || "").split(",").filter(Boolean).map(Number);
 const api = (u, o) => {
   if (topOn() && /^\/api\/(videos|moments|video\/|cheerpick|ctstats)/.test(u)) u += (u.includes("?") ? "&" : "?") + "top=1";
   if (unrevOn() && /^\/api\/(videos|moments|video\/|cheerpick|ctstats)/.test(u)) u += (u.includes("?") ? "&" : "?") + "unrev=1";
+  if (hdOn() && /^\/api\/(videos|moments|video\/|cheerpick|ctstats|playlist(?:\?|$))/.test(u)) u += (u.includes("?") ? "&" : "?") + "hd=" + hdLevel();
+  if (compatibleOn() && /^\/api\/(?:videos|moments|video\/[^?]+|cheerpick|ctstats|playlist|random-video|channel-best-moments|splitmedia)(?:\?|$)/.test(u)) u += (u.includes("?") ? "&" : "?") + "compatible=1";
   if (ctSel().length && /^\/api\/(videos|video\/|cheerpick)/.test(u) && !/[?&]list=no-cheers(?:&|$)/.test(u)) u += (u.includes("?") ? "&" : "?") + "ct=" + ctSel().join(",");
   return fetch(u, o).then(r => r.json());
 };
 const post = async (u, b) => {
+  if (u === "/api/cheerpick" && compatibleOn()) b = { ...b, compatible: "1" };
   const result = await api(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
   if (result.ok && result.new_id && result.new_id !== b.id) {
     if (secondaryFrame) secondaryFrame.dispatchEvent(new CustomEvent("secondary-renamed", { detail: { oldId: b.id, newId: result.new_id } }));
@@ -137,6 +151,7 @@ const IC = {
   chan: "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
   kebab: "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
   search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+  filter: "M3 4h18l-7 8v6l-4 2v-8L3 4z",
   share: "M15 5.63L20.66 12 15 18.37V14h-1c-3.96 0-7.14 1-9.75 3.09 1.84-4.07 5.11-6.4 9.89-7.1l.86-.13V5.63M14 3v6C6.22 10.13 3.11 15.33 2 21c2.78-3.97 6.44-6.05 12-6.05V21l8-9-8-9z",
   check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
   hide: "M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46A11.8 11.8 0 0 0 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2z",
@@ -196,6 +211,7 @@ function card(v, o = {}) {
   VC[v.id] = v;
   const pct = v.duration > 0 && v.progress > 0 ? Math.min(100, v.progress / v.duration * 100) : 0;
   const ch = `#/channel/${enc(v.channel)}`;
+  const title = `<a class="title" href="#/watch/${v.id}" title="${esc(v.title)}">${esc(v.title)}</a>`;
   return `<div class="card" data-id="${v.id}">
     <a class="thumb" href="#/watch/${v.id}" data-prev="${v.id}">
       <img loading="lazy" src="/thumb/${v.id}.jpg" alt="" onerror="this.style.opacity=0">
@@ -205,9 +221,10 @@ function card(v, o = {}) {
     </a>
     <div class="meta">
       ${o.noAvatar ? "" : `<a class="av" href="${ch}" style="${avStyle(v.channel)}">${esc(ini(v.channel))}${avImg(v.channel)}</a>`}
-      <div class="txt"><a class="title" href="#/watch/${v.id}" title="${esc(v.title)}">${esc(v.title)}</a>
+      <div class="txt">${o.deleteButton ? `<div class="filtered-title-row">${title}<button class="filtered-delete" type="button" data-filtered-delete="${esc(v.id)}" title="Borrar sin confirmación; se enviará a la papelera" aria-label="Borrar vídeo: ${esc(v.title)}">${ico("trash")}</button></div>` : title}
         <a class="ch" href="${ch}">${esc(v.channel)}</a>
-        <span class="sub">${fmtViews(v.views)}${fmtWatch(v.wsec)} · ${ago(v.mtime)}</span>${stats(v)}</div>
+        <span class="sub">${fmtViews(v.views)}${fmtWatch(v.wsec)} · ${ago(v.mtime)}</span>
+        ${v.delete_reason ? `<span class="sub">${esc(v.delete_reason)}</span>` : ""}${stats(v)}</div>
       <button class="kebab" data-menu="${v.id}">${ico("kebab")}</button>
     </div></div>`;
 }
@@ -286,25 +303,38 @@ function originLabel(params, o = {}) {
 }
 
 function startPlaylist(ids, origin, options = {}) {
-  sessionStorage.lt_pl = JSON.stringify({ items: ids.map(id => ({ id, t: 0 })), i: 0, lim: 0, ...options });
+  const index = Number.isInteger(options.i) && options.i >= 0 && options.i < ids.length ? options.i : 0;
+  sessionStorage.lt_pl = JSON.stringify({ items: ids.map(id => ({ id, t: 0 })), lim: 0, ...options, i: index });
   sessionStorage.lt_origin = origin;
   try {
     sessionStorage.lt_side = JSON.stringify({
-      key: "pl", items: ids.slice(0, 10).map(id => VC[id]).filter(Boolean)
+      key: "pl", items: ids.slice(index, index + 10).map(id => VC[id]).filter(Boolean)
     });
   } catch (error) {
     console.error("No se pudo guardar la vista de la lista:", error);
   }
-  location.hash = `#/watch/${ids[0]}?pl=1`;
+  location.hash = `#/watch/${ids[index]}?pl=1${options.bestMoments ? "&t=" + options.items[index].t : ""}`;
 }
 
+const { openAddPlaylist, playlistsPage, playlistPage } = createSavedPlaylists({
+  $, api, card, cleanups, compatibleOn, esc, hdLabel, hdOn, ico, nextPlaylistSerial: () => ++playlistSerial,
+  plural, post, startPlaylist, toast, view: $("#view"),
+});
+
 function mountList(host, params, o = {}) {
-  let offset = 0, loading = false, done = false;
+  let offset = 0, loading = false, done = false, total = 0;
   const grid = document.createElement("div");
   grid.className = o.cls || "grid";
   const sent = document.createElement("div");
   sent.className = "sentinel";
   host.append(grid, sent);
+  grid.addEventListener("localtube:video-deleted", () => {
+    offset = Math.max(0, offset - 1);
+    total = Math.max(0, total - 1);
+    done = offset >= total;
+    if (typeof o.onDeleted === "function") o.onDeleted();
+    if (!done && sent.getBoundingClientRect().top < innerHeight + 800) more();
+  });
   const fn = o.fn || card;
   grid.addEventListener("click", async e => {
     const a = e.target.closest(".card a[href^='#/watch/']");
@@ -326,8 +356,22 @@ function mountList(host, params, o = {}) {
     if (offset === 0) for (let i = 0; i < 8; i++) { const d = document.createElement("div"); d.className = "skel"; grid.append(d); sk.push(d); }
     let r;
     try { r = await api("/api/videos?" + new URLSearchParams({ ...params, seed: SEED, offset, limit: o.limit || 36 })); }
-    catch (e) { loading = false; return; }
+    catch (e) {
+      loading = false;
+      if (typeof o.onError === "function") o.onError(e);
+      return;
+    }
     sk.forEach(d => d.remove());
+    if (r.error) {
+      grid.className = "";
+      grid.innerHTML = `<div class="empty"><b>No se pudo cargar la lista</b>${esc(r.error)}</div>`;
+      loading = false;
+      done = true;
+      if (typeof o.onError === "function") o.onError(new Error(r.error));
+      return;
+    }
+    total = r.total;
+    if (typeof o.onTotal === "function") o.onTotal(r.total);
     grid.insertAdjacentHTML("beforeend", r.items.map(v => fn(v, o)).join(""));
     offset += r.items.length;
     if (offset >= r.total || !r.items.length) done = true;
@@ -350,9 +394,12 @@ function renderSide() {
   $("#side").innerHTML =
     it("/", "home", "Inicio", key === "") + it("/subs", "subs", "Suscripciones", key === "subs") + it("/channels", "chan", "Canales", key === "channels") + it("/lists", "hype", "Listas hype", key === "lists") + it("/splits", "chan", "Splits", key === "splits") +
     it("/random", "play", "Aleatorio", key === "random" || (key === "watch" && curRoute().qs.has("random"))) +
+    it("/delete-recommendations", "trash", "Recomendados para borrar", key === "delete-recommendations") +
+    it("/filtered", "filter", "Filtrado", key === "filtered") +
     "<hr><h4>Tú</h4>" +
     it("/history", "history", "Historial", key === "history") + it("/continue", "play", "Continuar viendo", key === "continue") +
     it("/later", "later", "Ver más tarde", key === "later") + it("/liked", "like", "Me gusta", key === "liked") +
+    it("/playlists", "save", "Mis listas", key === "playlists") +
     it("/duplicates", "duplicate", "Repetidos", key === "duplicates") +
     it("/icons", "chan", "Iconos", key === "icons") + it("/stats", "stats", "Estadísticas", key === "stats") +
     (subs.length ? "<hr><h4>Suscripciones</h4>" + subs.map(c => `<a class="item subitem ${r[0] === "channel" && r[1] === c.name ? "on" : ""}" href="#/channel/${enc(c.name)}"><div class="sav" style="${avStyle(c.name)}">${esc(ini(c.name))}${avImg(c.name)}</div><span>${esc(c.name)}</span>${c.unrev ? `<i class="newdot" title="${c.unrev} sin revisar"></i>` : ""}</a>`).join("") : "");
@@ -383,8 +430,10 @@ async function route() {
   if (page === "channels") return channelsPage();
   if (page === "subs") return subsPage();
   if (page === "lists") return listsPage();
+  if (page === "playlists") return parts[1] ? playlistPage(parts[1]) : playlistsPage();
   if (page === "splits") return splitsPage();
   if (page === "random") return randomPage(qs);
+  if (page === "filtered") return filteredPageModule(qs, { $, api, card, cleanups, esc, mountList, view });
   if (page === "duplicates") return duplicatesPage();
   if (page === "icons") return iconsPage();
   if (page === "stats") return statsPage();
@@ -396,8 +445,13 @@ async function route() {
     unrev: ["Sin revisar", { list: "unrev", sort: "recent" }, "Todo revisado", "No quedan vídeos sin «rwd» en el nombre."],
     "no-cheers": ["Vídeos sin Cheers", { list: "no-cheers", sort: "random" }, "No hay vídeos sin Cheers", "Todos los vídeos visibles ya tienen al menos un Cheer."],
     liked: ["Vídeos que me gustan", { list: "liked" }, "Sin favoritos", "Dale a «Me gusta» a un vídeo para verlo aquí."],
+    "delete-recommendations": [
+      "Recomendados para borrar", { list: "delete-recommended" }, "Aún no hay recomendaciones",
+      "Aparecerán vídeos marcados con «No me gusta» o vistos menos del 10 % (hasta 60 s). No se borra nada automáticamente.",
+      "Incluye los marcados con «No me gusta» y, si no hay otros indicios de interés, los vistos menos del 10 % (hasta 60 s). No se borra nada automáticamente.",
+    ],
   };
-  if (lists[page]) { const [t, p, et, ex] = lists[page]; return listPage(page, p, { title: t, emptyTitle: et, emptyText: ex }); }
+  if (lists[page]) { const [t, p, et, ex, description] = lists[page]; return listPage(page, p, { title: t, emptyTitle: et, emptyText: ex, description }); }
   return homePage();
 }
 const SORTS = [["recent", "Más recientes"], ["views", "Más vistos"], ["oldest", "Más antiguos"], ["longest", "Más largos"], ["shortest", "Más cortos"], ["leastviews", "Menos vistos"], ["mostwatched", "Más segundos vistos"], ["leastwatched", "Menos segundos vistos"], ["random", "Aleatorio"]];
@@ -421,6 +475,7 @@ async function randomPage(qs) {
     if (qs.get("exclude")) params.set("exclude", qs.get("exclude"));
     if (topOn()) params.set("top", "1");
     if (unrevOn()) params.set("unrev", "1");
+    if (hdOn()) params.set("hd", hdLevel());
     if (ctSel().length) params.set("ct", ctSel().join(","));
     const result = await api("/api/random-video?" + params);
     if (!active) return;
@@ -454,6 +509,7 @@ const HOME_SECS = [["random", "Aleatorios"],["foryou", "Recomendados"], ["recent
 async function updateNoCheersCount(bar, channel) {
   const params = new URLSearchParams({ list: "no-cheers", limit: 1 });
   if (channel) params.set("channel", channel);
+  if (compatibleOn()) params.set("compatible", "1");
   try {
     const r = await fetch("/api/videos?" + params).then(x => x.json());
     const chip = bar.querySelector('[data-k="no-cheers"]');
@@ -486,6 +542,9 @@ async function homeSections(body) {
     if (!sec) return;
     sec.innerHTML = r.items.length ? `<div class="sechead"><span class="secbar"></span><h2>${title}</h2></div><div class="grid">${r.items.map(v => card(v)).join("")}</div>` : "";
   }));
+  if (hdOn() && body.isConnected && !body.querySelector(".card")) {
+    body.insertAdjacentHTML("beforeend", `<div class="empty"><b>No hay vídeos de ${hdName()} o superior con los filtros actuales</b>Los vídeos sin resolución conocida se ocultan.</div>`);
+  }
 }
 
 function homePage() {
@@ -512,7 +571,7 @@ function listPage(key, params, o) {
   view.innerHTML = "";
   const body = document.createElement("div");
   body.className = "page";
-  const head = `<div class="h2">${esc(o.title)}</div>`;
+  const head = `<div class="h2">${esc(o.title)}</div>${o.description ? `<div class="sub">${esc(o.description)}</div>` : ""}`;
   const draw = k => {
     body.innerHTML = head;
     const holder = document.createElement("div");
@@ -542,15 +601,49 @@ async function toggleHide(name) {
   if (curRoute().parts[0] === "" ) route();
 }
 const channelPage = (name, qs) => channelPageModule(name, qs, {
-  $, HOME_CHIPS, S, api, avImg, avStyle, chipsBar, cleanups, ctSel, esc, fmtViews, getSeed: () => SEED, hideBtn, homeFilterParams, hue, ico, ini, loadChannels, mountList, nextPlaylistSerial: () => ++playlistSerial, originLabel, plural, startPlaylist, subBtn, toast, topOn, unrevOn, updateNoCheersCount, view
+  $, HOME_CHIPS, S, api, avImg, avStyle, chipsBar, cleanups, compatibleOn, ctSel, esc, fmtViews, getSeed: () => SEED, hdLevel, hideBtn, homeFilterParams, hue, ico, ini, loadChannels, mountList, nextPlaylistSerial: () => ++playlistSerial, originLabel, plural, startPlaylist, subBtn, toast, topOn, unrevOn, updateNoCheersCount, view
 });
 const channelsPage = () => channelsPageModule({ $, S, avImg, avStyle, chipsBar, enc, esc, fmtDur, ico, ini, loadChannels, plural, subBtn, view });
 const subsPage = () => subsPageModule({ S, avImg, avStyle, enc, esc, ini, mountList, view });
 
 /* ---------- Acciones globales ---------- */
 const pm = $("#popmenu");
+let menuTrigger;
 function hideMenu() { pm.style.display = "none"; }
+function removeVideoCards(id) {
+  document.querySelectorAll(`[data-id="${CSS.escape(id)}"]`).forEach(videoCard => {
+    const grid = videoCard.closest(".grid");
+    videoCard.remove();
+    if (grid) grid.dispatchEvent(new Event("localtube:video-deleted"));
+  });
+}
 document.addEventListener("click", async e => {
+  const filteredDelete = e.target.closest("[data-filtered-delete]");
+  if (filteredDelete) {
+    e.preventDefault(); e.stopPropagation();
+    const v = VC[filteredDelete.dataset.filteredDelete];
+    if (!v) { toast("⚠ Vídeo no encontrado"); return; }
+    filteredDelete.disabled = true;
+    try {
+      if (await deleteVideo(v, { askConfirmation: false })) removeVideoCards(v.id);
+      else filteredDelete.disabled = false;
+    } catch (error) {
+      console.error("No se pudo borrar el vídeo:", error);
+      toast("⚠ No se pudo borrar el vídeo: " + error.message);
+      filteredDelete.disabled = false;
+    }
+    return;
+  }
+  const saveVideo = e.target.closest("[data-playlist-video]");
+  const saveChannel = e.target.closest("[data-playlist-channel]");
+  if (saveVideo || saveChannel) {
+    e.preventDefault(); e.stopPropagation();
+    if (saveVideo) {
+      const videoId = saveVideo.dataset.playlistVideo;
+      openAddPlaylist({ videoId, title: VC[videoId]?.title }, saveVideo);
+    } else openAddPlaylist({ channel: saveChannel.dataset.playlistChannel }, saveChannel);
+    return;
+  }
   const sub = e.target.closest("[data-sub]");
   const hb = e.target.closest("[data-hide]");
   if (hb) { e.preventDefault(); e.stopPropagation(); toggleHide(hb.dataset.hide); return; }
@@ -564,28 +657,31 @@ document.addEventListener("click", async e => {
   const km = e.target.closest("[data-menu]");
   if (km) {
     e.preventDefault(); e.stopPropagation();
+    menuTrigger = km;
     const v = VC[km.dataset.menu];
     const rect = km.getBoundingClientRect();
-    pm.innerHTML = `<div data-act="later">${ico("later")}${v.later ? "Quitar de Ver más tarde" : "Guardar en Ver más tarde"}</div>
+    pm.innerHTML = `<div data-act="playlist">${ico("save")}Añadir a una lista</div>
+      <div data-act="later">${ico("later")}${v.later ? "Quitar de Ver más tarde" : "Guardar en Ver más tarde"}</div>
       <div data-act="seen">${ico("check")}${v.completed ? "Marcar como no visto" : "Marcar como visto"}</div>
       <div data-act="chan">${ico("chan")}Ir al canal</div><div data-act="hide">${ico("hide")}${hideLabel(v.channel)} «${esc(v.channel)}»</div><div data-act="copy">${ico("share")}Copiar enlace</div>
       <div data-act="top">★ ${isTop(v) ? "Quitar TOP del nombre" : "Poner TOP al nombre"}</div><div data-act="del">🗑 Borrar archivo</div>`;
     pm.dataset.id = v.id;
     pm.style.display = "block";
-    pm.style.left = Math.min(rect.left, innerWidth - 260) + "px";
-    pm.style.top = Math.min(rect.bottom, innerHeight - 260) + "px";
+    pm.style.left = Math.max(0, Math.min(rect.left, innerWidth - pm.offsetWidth - 8)) + "px";
+    pm.style.top = Math.max(0, Math.min(rect.bottom, innerHeight - pm.offsetHeight - 8)) + "px";
     return;
   }
   const act = e.target.closest("[data-act]");
   if (act && pm.contains(act)) {
     const v = VC[pm.dataset.id];
     hideMenu();
+    if (act.dataset.act === "playlist") openAddPlaylist({ videoId: v.id, title: v.title }, menuTrigger);
     if (act.dataset.act === "later") { const r = await post("/api/later", { id: v.id }); Object.assign(v, r.video); toast(r.video.later ? "Guardado en Ver más tarde" : "Quitado de Ver más tarde"); if (curRoute().parts[0] === "later") route(); }
     if (act.dataset.act === "seen") { const r = await post("/api/seen", { id: v.id, v: v.completed ? 0 : 1 }); Object.assign(v, r.video); toast(r.video.completed ? "Marcado como visto" : "Marcado como no visto"); }
     if (act.dataset.act === "chan") location.hash = "#/channel/" + enc(v.channel);
     if (act.dataset.act === "hide") toggleHide(v.channel);
     if (act.dataset.act === "top") { if (await topVideo(v)) route(); }
-    if (act.dataset.act === "del") { if (await deleteVideo(v)) { document.querySelectorAll(`[data-id="${v.id}"]`).forEach(x => x.remove()); } }
+    if (act.dataset.act === "del") { if (await deleteVideo(v)) removeVideoCards(v.id); }
     if (act.dataset.act === "copy") { navigator.clipboard?.writeText(location.origin + "/#/watch/" + v.id); toast("Enlace copiado"); }
     return;
   }
@@ -694,7 +790,38 @@ if (!secondaryFrame) { watchLibrary(); setInterval(watchLibrary, 15000); }
 /* ---------- Página de reproducción ---------- */
 const { multiWatch, splitBlocked, splitExcluded, reserveSplit, releaseSplit, beginSplitVideo, renameMultiWatch, mountMultiWatch } = createMultiWatch({ $, VC, cleanups, curRoute, esc, renameStoredVideo, secondaryFrame, sessionStorage });
 
-const watchPage = (id, qs) => watchPageModule(id, qs, { $, PLAYLIST_PREVIEW_SIZE, RSORTS, getSeed: () => SEED, VC, api, avImg, avStyle, beginSplitVideo, cleanups, ctSel, enc, esc, fmtDur, fmtSize, fmtViews, fmtWatch, hideBtn, ico, ini, isTop, loadChannels, mountMultiWatch, multiWatch, plural, post, relCard, releaseSplit, renameStoredVideo, reserveSplit, secondaryFrame, sessionStorage, splitBlocked, splitExcluded, subBtn, toast, topOn, topVideo, unrevOn, view });
+const watchPage = (id, qs) => watchPageModule(id, qs, { $, PLAYLIST_PREVIEW_SIZE, RSORTS, getSeed: () => SEED, VC, api, avImg, avStyle, beginSplitVideo, cleanups, compatibleOn, ctSel, enc, esc, fmtDur, fmtSize, fmtViews, fmtWatch, hdLevel, hideBtn, ico, ini, isTop, loadChannels, mountMultiWatch, multiWatch, plural, post, relCard, releaseSplit, renameStoredVideo, reserveSplit, secondaryFrame, sessionStorage, splitBlocked, splitExcluded, subBtn, toast, topOn, topVideo, unrevOn, view });
+
+const timelinePinBtn = $("#timelinePinBtn");
+const timelinePinKey = "lt_timeline_pinned";
+const smartSeekBtn = $("#smartSeekBtn");
+const smartSeekKey = "lt_smart_seek";
+function syncTimelinePin() {
+  const pinned = localStorage.getItem(timelinePinKey) === "1";
+  document.documentElement.classList.toggle("timeline-pinned", pinned);
+  timelinePinBtn.setAttribute("aria-pressed", String(pinned));
+  timelinePinBtn.title = pinned ? "Desanclar línea de tiempo" : "Anclar línea de tiempo";
+}
+syncTimelinePin();
+function syncSmartSeek() {
+  const enabled = localStorage.getItem(smartSeekKey) === "1";
+  smartSeekBtn.setAttribute("aria-pressed", String(enabled));
+  smartSeekBtn.title = enabled ? "Desactivar salto inteligente (R)" : "Activar salto inteligente (R)";
+}
+syncSmartSeek();
+smartSeekBtn.addEventListener("click", () => {
+  localStorage.setItem(smartSeekKey, localStorage.getItem(smartSeekKey) === "1" ? "0" : "1");
+  syncSmartSeek();
+});
+timelinePinBtn.addEventListener("click", () => {
+  localStorage.setItem(timelinePinKey, timelinePinBtn.getAttribute("aria-pressed") === "true" ? "0" : "1");
+  syncTimelinePin();
+});
+window.addEventListener("storage", event => {
+  if (event.storageArea !== localStorage) return;
+  if (event.key === timelinePinKey || event.key === null) syncTimelinePin();
+  if (event.key === smartSeekKey || event.key === null) syncSmartSeek();
+});
 
 const rndBox = $("#rndMode");
 rndBox.checked = localStorage.lt_rnd === "1";
@@ -705,6 +832,42 @@ cheerBox.checked = localStorage.lt_cheer_start === "1";
 cheerBox.onchange = () => {
   localStorage.lt_cheer_start = cheerBox.checked ? "1" : "0";
   toast(cheerBox.checked ? "🍻 Modo Cheer: los vídeos empiezan en un cheer aleatorio" : "Modo Cheer desactivado");
+};
+
+const hdBox = $("#hdMode");
+const hdControl = hdBox.closest("label");
+function syncHdControl() {
+  const level = hdLevel();
+  const description = level === "4k"
+    ? "Solo vídeos de 4K o superior; pulsa para quitar el filtro"
+    : level === "1"
+      ? "Solo vídeos de 1080p o superior; pulsa para cambiar a 4K"
+      : "Filtro de resolución desactivado; pulsa para mostrar vídeos de 1080p o superior";
+  hdBox.checked = level !== "0";
+  hdBox.setAttribute("aria-label", description);
+  hdControl.title = description + (level !== "0" ? "; se ocultan los de resolución desconocida" : "");
+  hdControl.querySelector("span").textContent = hdLabel();
+  hdControl.querySelector("svg text").textContent = level === "4k" ? "4K" : "HD";
+}
+syncHdControl();
+hdBox.onchange = () => {
+  const level = hdLevel();
+  localStorage.lt_hd = level === "0" ? "1" : level === "1" ? "4k" : "0";
+  syncHdControl();
+  const { parts, qs } = curRoute();
+  const activeList = parts[0] === "watch" && qs.has("pl");
+  toast(hdOn() ? `Solo vídeos de ${hdName()} o superior` + (activeList ? " · La lista actual no cambia" : "") : "Filtro de resolución desactivado");
+  route();
+};
+
+const compatibleBox = $("#compatibleMode");
+compatibleBox.checked = compatibleOn();
+compatibleBox.onchange = () => {
+  localStorage.lt_compatible = compatibleBox.checked ? "1" : "0";
+  const { parts, qs } = curRoute();
+  const activeList = parts[0] === "watch" && qs.has("pl");
+  toast(compatibleBox.checked ? "Solo compatibles por extensión" + (activeList ? " · La lista actual no cambia" : "") : "Filtro C+ desactivado");
+  route();
 };
 
 const topBox = $("#topMode");
@@ -766,5 +929,5 @@ loadChannels().then(route);
 
 
 /* ---------- Splits (solo canal tnsnames) ---------- */
-const splitsPage = () => splitsPageModule({ $, api, cleanups, esc, ico, post, toast, topOn, unrevOn, view });
+const splitsPage = () => splitsPageModule({ $, api, cleanups, compatibleOn, esc, hdLabel, hdLevel, hdOn, ico, post, toast, topOn, unrevOn, view });
 })();

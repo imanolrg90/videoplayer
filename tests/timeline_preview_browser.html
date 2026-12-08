@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de miniaturas en el timeline</title></head>
+<body>
+<script>
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    const result = fn();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:800px;height:720px";
+  frame.src = "/#/watch/b";
+  const ready = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  document.body.append(frame);
+  await ready;
+  const win = frame.contentWindow, doc = win.document;
+  const bar = await waitFor(() => doc.querySelector("#bar"), "línea de tiempo");
+  const video = doc.querySelector("#vid");
+  video.pause();
+  video.currentTime = 0.25;
+  const tip = doc.querySelector("#tip");
+  const canvas = doc.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+  function move(fraction) {
+    const { left, width } = bar.getBoundingClientRect();
+    bar.dispatchEvent(new win.PointerEvent("pointermove", {
+      bubbles: true, pointerType: "mouse", clientX: left + width * fraction,
+    }));
+  }
+  async function expectFrame(second, rgb) {
+    const img = await waitFor(() => {
+      const current = tip.querySelector("img");
+      return !current.hidden && current.src.endsWith("?t=" + second) && current;
+    }, "fotograma del segundo " + second);
+    const { left, width } = bar.getBoundingClientRect();
+    check(tip.querySelector("span").textContent === "0:0" + second, "El tiempo no coincide con la miniatura");
+    const preview = tip.getBoundingClientRect();
+    check(preview.left >= left - 1 && preview.right <= left + width + 1, "La miniatura sale de la barra");
+    ctx.drawImage(img, 0, 0, 1, 1);
+    const pixel = ctx.getImageData(0, 0, 1, 1).data;
+    check(pixel[rgb] > 170 && pixel[2 - rgb] < 60, "El fotograma no corresponde a ese segundo");
+  }
+
+  move(0.01);
+  await expectFrame(0, 0);
+  const initialFrame = tip.querySelector("img");
+  move(0.31);
+  move(0.62);
+  move(0.99);
+  check(!tip.hidden && !initialFrame.hidden && tip.querySelector("img") === initialFrame,
+    "Al mover el cursor se debe mantener el fotograma anterior mientras carga el nuevo");
+  check(tip.querySelector("span").textContent === "0:03", "El tiempo debe seguir al cursor sin esperar al fotograma");
+  await expectFrame(3, 2);
+  check(video.currentTime === 0.25 && video.paused, "La vista previa cambió la reproducción");
+  bar.dispatchEvent(new win.PointerEvent("pointerleave", { pointerType: "mouse" }));
+  check(tip.hidden, "La vista previa no se ocultó al salir de la barra");
+  const invalid = await fetch("/timeline-frame/b?t=-1");
+  check(invalid.status === 400, "El servidor debe rechazar segundos inválidos");
+}
+async function report(status, message) {
+  try {
+    await fetch("/__browser_result?" + new URLSearchParams({ status, message }));
+  } finally {
+    window.close();
+  }
+}
+run().then(
+  () => report("passed", "Prueba superada"),
+  error => report("failed", error.stack || String(error)),
+);
+</script>
+</body>
+</html>

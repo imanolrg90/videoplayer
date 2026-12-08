@@ -14,6 +14,23 @@ class DuplicateScanService:
     def __init__(self, app):
         self.app = app
 
+    def duplicate_workers(self):
+        row = self.app.db().execute("SELECT v FROM kv WHERE k='duplicate_workers'").fetchone()
+        if not row:
+            return self.app.DUPLICATE_WORKERS
+        workers = int(row["v"])
+        if not 1 <= workers <= 32:
+            raise ValueError("Configuración de hilos de repetidos fuera del intervalo 1-32")
+        return workers
+
+    def set_duplicate_workers(self, workers):
+        if type(workers) is not int or not 1 <= workers <= 32:
+            return {"ok": False, "error": "El número de hilos debe ser un entero entre 1 y 32"}
+        c = self.app.db()
+        c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES('duplicate_workers',?)", (str(workers),))
+        c.commit()
+        return {"ok": True, "workers": workers}
+
     def _duplicate_file_id(self, path):
         key = os.path.normcase(os.path.abspath(path)).encode("utf-8", "replace")
         return hashlib.sha256(key).hexdigest()
@@ -150,6 +167,7 @@ class DuplicateScanService:
         app.status["duplicate_current_step"] = ""
         app.status["duplicate_current_percent"] = None
         c = app.db()
+        workers = app.duplicate_workers()
         if folder is None:
             app._auto_delete_identical_icons(c)
         cached = {
@@ -180,6 +198,15 @@ class DuplicateScanService:
                     app.status["duplicate_folder_scan"] = dict(
                         app.status["duplicate_folder_scan"], total=len(paths))
         duplicate_sizes = {size for size, count in size_counts.items() if count > 1}
+        known_duplicate_sizes = {row["size"] for row in c.execute(
+            "SELECT size FROM duplicate_files WHERE kind='video' AND sha256<>'' "
+            "GROUP BY size,sha256 HAVING COUNT(*)>1")}
+        paths.sort(key=lambda item: (item[1] not in known_duplicate_sizes,
+                                    item[1] not in duplicate_sizes, item[1],
+                                    os.path.normcase(item[0])))
+        discovery_ok = not app.status["duplicate_error"]
+        remaining_by_size = dict(size_counts)
+        failed_sizes = set()
         total = len(paths)
         app.status["duplicate_total"] = total
         app.status["duplicate_scanned"] = 0
@@ -225,7 +252,7 @@ class DuplicateScanService:
                 ))
                 has_exact_hash = bool(old and old[2])
                 if unchanged and has_media_hash and not (exact_candidate and not has_exact_hash):
-                    return file_id, None, True
+                    return file_id, listed_size, None, True
                 sha = old[2] if unchanged and has_exact_hash else ""
                 if exact_candidate and not sha:
                     info["step"] = "Calculando huella exacta"
@@ -242,23 +269,23 @@ class DuplicateScanService:
                 dhash = app._image_dhash(path) if kind == "foto" else None
                 vhashes = app._video_frame_hashes(path) if kind == "video" else None
                 if dhash is False or vhashes is False or app.is_video_playing():
-                    return file_id, None, False
+                    return file_id, listed_size, None, False
                 after_hash = os.stat(path)
                 if after_hash.st_size != stat.st_size or after_hash.st_mtime != stat.st_mtime:
-                    return file_id, None, False
+                    return file_id, listed_size, None, False
                 row = (file_id, path, kind, stat.st_size, stat.st_mtime, sha,
                        (dhash if dhash is not None else "!"), time.time(), json.dumps(vhashes or []))
-                return file_id, (key, row), True
+                return file_id, listed_size, (key, row), True
             except OSError as exc:
                 app.status["duplicate_error"] = str(exc)
-                return file_id, None, False
+                return file_id, listed_size, None, False
             finally:
                 with lock:
                     active.pop(slot, None)
                     publish()
 
         def store(result):
-            file_id, saved, ok = result
+            file_id, listed_size, saved, ok = result
             seen.add(file_id)
             if saved:
                 key, row = saved
@@ -278,12 +305,18 @@ class DuplicateScanService:
                 if folder:
                     app.status["duplicate_folder_scan"] = dict(
                         app.status["duplicate_folder_scan"], scanned=counter["scanned"])
+            else:
+                failed_sizes.add(listed_size)
+            remaining_by_size[listed_size] -= 1
+            if (not remaining_by_size[listed_size] and listed_size not in failed_sizes and discovery_ok
+                    and (folder is not None or listed_size in duplicate_sizes)):
+                app._auto_delete_identical_videos(c, size=listed_size, seen=seen)
 
-        with ThreadPoolExecutor(max_workers=app.DUPLICATE_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             pending = set()
             for path, size, mtime in paths:
                 pending.add(pool.submit(analyze, path, size, mtime))
-                if len(pending) >= app.DUPLICATE_WORKERS * 2:
+                if len(pending) >= workers * 2:
                     done, pending = futures_wait(pending, return_when=FIRST_COMPLETED)
                     for future in done:
                         store(future.result())
@@ -384,6 +417,97 @@ class DuplicateScanService:
             app._ico_cache.clear()
             app._invalidate_duplicate_groups()
             app.status["duplicate_icons_deleted"] = app.status.get("duplicate_icons_deleted", 0) + deleted
+        return deleted
+
+    def _auto_delete_identical_videos(self, c, size=None, seen=None):
+        app = self.app
+        groups = {}
+        query = ("SELECT file_id,path,size,mtime,sha256 FROM duplicate_files "
+                 "WHERE kind='video' AND sha256<>''")
+        for row in c.execute(query + (" AND size=?" if size is not None else ""),
+                             (size,) if size is not None else ()):
+            groups.setdefault(row["sha256"], []).append(row)
+        deleted = 0
+        for sha, rows in groups.items():
+            if len(rows) < 2:
+                continue
+            rows.sort(key=lambda r: (r["mtime"], os.path.normcase(r["path"])))
+            try:
+                for row in rows:
+                    if not app._path_in_roots(row["path"]) or not os.path.isfile(row["path"]):
+                        raise OSError("archivo no disponible: %s" % row["path"])
+                    before = os.stat(row["path"])
+                    if (before.st_size != row["size"] or before.st_mtime != row["mtime"] or
+                            app._sha256_file(row["path"]) != sha):
+                        raise OSError("el archivo ha cambiado: %s" % row["path"])
+                    after = os.stat(row["path"])
+                    if (after.st_size, after.st_mtime) != (before.st_size, before.st_mtime):
+                        raise OSError("el archivo ha cambiado durante la comprobación: %s" % row["path"])
+            except OSError as exc:
+                app.status["duplicate_error"] = "No se pudo comprobar el vídeo repetido: %s" % exc
+                continue
+            if app.is_video_playing():
+                return deleted
+
+            survivor = rows[0]
+            target_path, target_file_id = survivor["path"], survivor["file_id"]
+            target = c.execute("SELECT id FROM videos WHERE path=? COLLATE NOCASE", (target_path,)).fetchone()
+            target_id = target["id"] if target else ""
+            for row in rows[1:]:
+                source_path = row["path"]
+                source = c.execute("SELECT id FROM videos WHERE path=? COLLATE NOCASE", (source_path,)).fetchone()
+                if source and not target_id:
+                    app.status["duplicate_error"] = (
+                        "No se puede transferir el historial: el vídeo más antiguo no está indexado: %s" % target_path)
+                    break
+                try:
+                    for path, expected in ((target_path, survivor), (source_path, row)):
+                        current = os.stat(path)
+                        if (current.st_size, current.st_mtime) != (expected["size"], expected["mtime"]):
+                            raise OSError("el archivo ha cambiado: %s" % path)
+                except OSError as exc:
+                    app.status["duplicate_error"] = "No se pudo borrar el vídeo repetido: %s" % exc
+                    break
+                transferred = app._transfer_split_filename_marks(source_path, target_path, target_id)
+                if not transferred["ok"]:
+                    app.status["duplicate_error"] = transferred["error"]
+                    break
+                new_path, new_id = transferred["path"], transferred["video_id"]
+                if new_path != target_path:
+                    new_file_id = app._duplicate_file_id(new_path)
+                    c.execute("UPDATE duplicate_files SET file_id=?,path=? WHERE file_id=?",
+                              (new_file_id, new_path, target_file_id))
+                    if not target_id:
+                        old_id, renamed_id = app.vid_id(target_path), app.vid_id(new_path)
+                        app._merge_video_history(c, old_id, renamed_id)
+                        c.execute("DELETE FROM state WHERE video_id=?", (old_id,))
+                        c.execute("DELETE FROM video_channels WHERE video_id=?", (old_id,))
+                    c.commit()
+                    if seen is not None:
+                        seen.discard(target_file_id)
+                        seen.add(new_file_id)
+                    target_path, target_file_id, target_id = new_path, new_file_id, new_id
+                    app._invalidate_duplicate_groups()
+                if source:
+                    result = app.handle_post("/api/delete", {"id": source["id"], "transfer_to": target_id})
+                    if not result.get("ok"):
+                        app.status["duplicate_error"] = result.get("error", "No se pudo borrar el vídeo repetido")
+                        break
+                else:
+                    try:
+                        app.to_recycle_bin(source_path)
+                    except OSError as exc:
+                        app.status["duplicate_error"] = "No se pudo borrar el vídeo repetido: %s" % exc
+                        break
+                    source_id = app.vid_id(source_path)
+                    app._merge_video_history(c, source_id, target_id or app.vid_id(target_path))
+                    app._merge_split_path_metadata(c, source_path, target_path)
+                    c.execute("DELETE FROM state WHERE video_id=?", (source_id,))
+                    c.execute("DELETE FROM video_channels WHERE video_id=?", (source_id,))
+                c.execute("DELETE FROM duplicate_files WHERE file_id=?", (row["file_id"],))
+                c.commit()
+                app._invalidate_duplicate_groups()
+                deleted += 1
         return deleted
 
     def duplicate_worker(self):

@@ -1,10 +1,17 @@
-export async function channelPage(name, qs, { $, HOME_CHIPS, S, api, avImg, avStyle, chipsBar, cleanups, ctSel, esc, fmtViews, getSeed, hideBtn, homeFilterParams, hue, ico, ini, loadChannels, mountList, nextPlaylistSerial, originLabel, plural, startPlaylist, subBtn, toast, topOn, unrevOn, updateNoCheersCount, view }) {
+export async function channelPage(name, qs, { $, HOME_CHIPS, S, api, avImg, avStyle, chipsBar, cleanups, compatibleOn, ctSel, esc, fmtViews, getSeed, hdLevel, hideBtn, homeFilterParams, hue, ico, ini, loadChannels, mountList, nextPlaylistSerial, originLabel, plural, startPlaylist, subBtn, toast, topOn, unrevOn, updateNoCheersCount, view }) {
   if (!S.channels.length) await loadChannels();
   const c = S.channels.find(x => x.name === name) || { name, count: 0, views: 0, duration: 0 };
   view.innerHTML = `<div class="chan-banner" style="background:linear-gradient(120deg,hsl(${hue(name)} 60% 28%),hsl(${(hue(name) + 70) % 360} 55% 18%))"></div>
     <div class="page"><div class="chan-head"><div class="bigav" style="${avStyle(name)}">${esc(ini(name))}${avImg(name)}</div>
     <div><h1>${esc(name)}</h1><div class="info">@${esc(name.toLowerCase().replace(/\s+/g, ""))} · ${plural(c.count, "vídeo", "vídeos")} · ${fmtViews(c.views)}${c.duration ? " · " + Math.round(c.duration / 3600) + " h de contenido" : ""}</div>
-    <div class="actions">${subBtn(name)}<button class="btn" id="playAll" title="Reproducir los vídeos de este canal en orden aleatorio">${ico("play")} Reproducir todo</button>${hideBtn(name)}</div></div></div></div>`;
+    <div class="actions">${subBtn(name)}<button class="btn" id="playAll" title="Reproducir los vídeos de este canal en orden aleatorio">${ico("play")} Reproducir todo</button>
+    <button class="btn" id="bestMoments" aria-expanded="false" aria-controls="bestMomentsForm">${ico("play")} Ver mejores momentos</button>
+    <button class="btn" id="addChannelPlaylist" data-playlist-channel="${esc(name)}" title="Añadir todos los vídeos actuales del canal a una lista">${ico("save")} Añadir a lista</button>${hideBtn(name)}</div>
+    <form id="bestMomentsForm" hidden>
+      <p>Los 50 mejores momentos del canal, en orden aleatorio, con un máximo de un momento por vídeo: su tramo más visto. Si hay menos vídeos con historial, se reproducen los disponibles. El historial divide cada vídeo en 100 tramos.</p>
+      <label>Segundos por momento <input id="bestMomentSeconds" type="number" min="1" step="1" value="20" required></label>
+      <button class="btn primary" type="submit">${ico("play")} Reproducir momentos</button>
+    </form></div></div></div>`;
   const body = $(".page", view);
   const holder = document.createElement("div");
   const draw = k => {
@@ -17,12 +24,60 @@ export async function channelPage(name, qs, { $, HOME_CHIPS, S, api, avImg, avSt
   document.title = name + " - LocalTube";
   let active = true;
   cleanups.push(() => { active = false; });
+  const bestMoments = $("#bestMoments"), bestForm = $("#bestMomentsForm");
+  bestMoments.onclick = () => {
+    bestForm.hidden = !bestForm.hidden;
+    bestMoments.setAttribute("aria-expanded", String(!bestForm.hidden));
+    if (!bestForm.hidden) $("#bestMomentSeconds").focus();
+  };
+  bestForm.onsubmit = async e => {
+    e.preventDefault();
+    const submit = $("button", bestForm);
+    if (submit.disabled || !bestForm.reportValidity()) return;
+    const seconds = Number($("#bestMomentSeconds").value);
+    if (!Number.isSafeInteger(seconds) || seconds < 1) {
+      toast("Elige un número entero de segundos mayor que cero");
+      return;
+    }
+    submit.disabled = true;
+    const filters = JSON.stringify([topOn(), unrevOn(), hdLevel(), compatibleOn(), ctSel()]);
+    try {
+      const result = await api("/api/channel-best-moments?" + new URLSearchParams({
+        channel: name, top: topOn() ? "1" : "0", unrev: unrevOn() ? "1" : "0",
+        hd: hdLevel(), ct: ctSel().join(","),
+      }));
+      if (!active) return;
+      if (filters !== JSON.stringify([topOn(), unrevOn(), hdLevel(), compatibleOn(), ctSel()])) {
+        throw new Error("Los filtros han cambiado; vuelve a intentarlo");
+      }
+      if (!result.ok || !Array.isArray(result.items) ||
+          result.items.some(item => typeof item.id !== "string" || !item.id ||
+            !Number.isFinite(item.t) || item.t < 0)) {
+        throw new Error(result.error || "Respuesta de momentos no válida");
+      }
+      const items = result.items.map(({ id, t }) => ({ id, t }));
+      if (!items.length) { toast("No hay momentos con visionados registrados en este canal con los filtros actuales"); return; }
+      for (let i = items.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [items[i], items[j]] = [items[j], items[i]];
+      }
+      startPlaylist(items.map(item => item.id), `Mejores momentos de ${name}`, {
+        items, lim: seconds, channel: name, bestMoments: true, stopAtEnd: true,
+        splitKey: `moments:${name}:${nextPlaylistSerial()}`,
+      });
+    } catch (error) {
+      console.error("No se pudieron reproducir los mejores momentos:", error);
+      if (active) toast("⚠ " + error.message);
+    } finally {
+      submit.disabled = false;
+    }
+  };
   const playAll = $("#playAll");
   playAll.onclick = async () => {
     if (playAll.disabled) return;
     playAll.disabled = true;
     const seed = getSeed();
-    const filters = JSON.stringify([topOn(), unrevOn(), ctSel()]);
+    const filters = JSON.stringify([topOn(), unrevOn(), hdLevel(), compatibleOn(), ctSel()]);
     try {
       const ids = [], seen = new Set();
       let total = null;
@@ -31,7 +86,7 @@ export async function channelPage(name, qs, { $, HOME_CHIPS, S, api, avImg, avSt
           channel: name, sort: "random", seed, limit: 10000, offset: ids.length, ids: 1
         }));
         if (!active) return;
-        if (filters !== JSON.stringify([topOn(), unrevOn(), ctSel()])) {
+        if (filters !== JSON.stringify([topOn(), unrevOn(), hdLevel(), compatibleOn(), ctSel()])) {
           throw new Error("Los filtros han cambiado; vuelve a intentarlo");
         }
         if (!Array.isArray(r.items) || !Number.isInteger(r.total) || r.total < 0 ||

@@ -74,10 +74,14 @@ class LibraryService:
     def _transfer_moved_video(self, c, old_id, new_id):
         app = self.app
         c.execute(
-            "UPDATE videos SET duration=COALESCE(duration,(SELECT duration FROM videos WHERE id=?)), "
-            "width=COALESCE(width,(SELECT width FROM videos WHERE id=?)), "
-            "height=COALESCE(height,(SELECT height FROM videos WHERE id=?)) WHERE id=?",
-            (old_id, old_id, old_id, new_id))
+            "UPDATE videos SET duration=COALESCE(duration,(SELECT duration FROM videos WHERE id=?)) WHERE id=?",
+            (old_id, new_id))
+        c.execute(
+            "UPDATE videos SET width=COALESCE(width,(SELECT width FROM videos WHERE id=?)), "
+            "height=COALESCE(height,(SELECT height FROM videos WHERE id=?)) "
+            "WHERE id=? AND size IS (SELECT size FROM videos WHERE id=?) "
+            "AND mtime IS (SELECT mtime FROM videos WHERE id=?)",
+            (old_id, old_id, new_id, old_id, old_id))
         app._merge_video_history(c, old_id, new_id)
         for sql in ("DELETE FROM state WHERE video_id=?", "DELETE FROM video_channels WHERE video_id=?"):
             c.execute(sql, (old_id,))
@@ -171,12 +175,17 @@ class LibraryService:
                 c.executemany(
                     "INSERT INTO videos(id,path,channel,title,title_l,size,mtime) VALUES(?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET path=excluded.path, channel=excluded.channel, "
-                    "title=excluded.title, title_l=excluded.title_l, size=excluded.size, mtime=excluded.mtime",
+                    "title=excluded.title, title_l=excluded.title_l, "
+                    "width=CASE WHEN videos.size IS NOT excluded.size OR videos.mtime IS NOT excluded.mtime "
+                    "THEN NULL ELSE videos.width END, "
+                    "height=CASE WHEN videos.size IS NOT excluded.size OR videos.mtime IS NOT excluded.mtime "
+                    "THEN NULL ELSE videos.height END, size=excluded.size, mtime=excluded.mtime",
                     rows)
                 moves = app._match_moved(stale, added)
                 for old_id, new_id in moves:
                     app._transfer_moved_video(c, old_id, new_id)
                 c.executemany("DELETE FROM videos WHERE id=?", [(r["id"],) for r in stale])
+                app._touch_playlist_videos(c, [r["id"] for r in added] + [r["id"] for r in stale])
                 c.commit()
                 app._invalidate_duplicate_groups()
                 app.update_recency()
@@ -239,19 +248,39 @@ class LibraryService:
 
     def meta_worker(self):
         app = self.app
+        offset, retry_after = 0, {}
         while True:
             try:
                 rows = app.db().execute(
-                    "SELECT id, path FROM videos WHERE duration IS NULL ORDER BY mtime DESC LIMIT 25").fetchall()
+                    "SELECT id, path, size, mtime, duration, width, height FROM videos "
+                    "WHERE duration IS NULL OR width IS NULL OR height IS NULL "
+                    "ORDER BY mtime DESC LIMIT 25 OFFSET ?", (offset,)).fetchall()
             except sqlite3.Error:
                 rows = []
             if not rows or not app.FFPROBE:
+                offset = 0
                 time.sleep(8)
                 continue
             for r in rows:
+                retry = retry_after.get(r["id"])
+                if retry and retry[:2] == (r["size"], r["mtime"]) and retry[2] > time.monotonic():
+                    offset += 1
+                    continue
                 res = app.probe(r["path"]) if os.path.exists(r["path"]) else None
+                if r["duration"] is not None and (not res or not res[1] or not res[2]):
+                    # Saltar temporalmente los fallos sin impedir que se procesen otros vídeos.
+                    retry_after[r["id"]] = (r["size"], r["mtime"], time.monotonic() + 300)
+                    offset += 1
+                    continue
+                retry_after.pop(r["id"], None)
                 dur, w, h = res if res else (0, 0, 0)
-                app.db().execute("UPDATE videos SET duration=?, width=?, height=? WHERE id=?", (dur, w, h, r["id"]))
+                dur, w, h = dur or r["duration"] or 0, w or r["width"] or 0, h or r["height"] or 0
+                app.db().execute(
+                    "UPDATE videos SET duration=?, width=?, height=? "
+                    "WHERE id=? AND path=? AND size IS ? AND mtime IS ? "
+                    "AND duration IS ? AND width IS ? AND height IS ?",
+                    (dur, w, h, r["id"], r["path"], r["size"], r["mtime"],
+                     r["duration"], r["width"], r["height"]))
                 app.db().commit()
 
     def thumb_worker(self):

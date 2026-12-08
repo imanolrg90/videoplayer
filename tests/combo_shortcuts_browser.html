@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba de teclas de combos</title></head>
+<body>
+<output id="result" data-status="running">Ejecutando</output>
+<script type="module">
+import { createWatchShortcuts } from "/player/watch-shortcuts.js";
+const output = document.querySelector("#result");
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function waitFor(fn, description) {
+  const end = Date.now() + 7000;
+  while (Date.now() < end) {
+    const value = fn();
+    if (value) return value;
+    await sleep(25);
+  }
+  throw new Error("Tiempo agotado: " + description);
+}
+async function run() {
+  const frame = document.createElement("iframe");
+  frame.src = "/";
+  document.body.append(frame);
+  await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  const win = frame.contentWindow, doc = win.document;
+  const errors = [];
+  win.addEventListener("error", e => {
+    // El redimensionado del iframe de multisplit puede emitir este aviso del navegador.
+    if (e.message !== "ResizeObserver loop completed with undelivered notifications.") errors.push(e.message);
+  });
+  win.addEventListener("unhandledrejection", e => errors.push(String(e.reason)));
+  await waitFor(() => doc.querySelector(".chips"), "inicio");
+  win.localStorage.clear();
+  win.sessionStorage.clear();
+  win.localStorage.lt_cauto = "0";
+  win.location.hash = "#/watch/b";
+  const video = await waitFor(() => doc.querySelector("#vid"), "reproductor");
+  const key = (value, target = video, extra = {}) => target.dispatchEvent(new win.KeyboardEvent(
+    "keydown", { key: value, bubbles: true, cancelable: true, ...extra }));
+  const details = () => fetch("/api/video/b?seed=1").then(r => r.json());
+  const before = await details();
+  const shortcuts = createWatchShortcuts({ isAlive: () => true, cur: () => 0, getCombos: () => [] });
+  for (const value of before.combo_keys.flatMap(key => [key, key.toUpperCase()])) {
+    const event = new KeyboardEvent("keydown", { key: value, cancelable: true });
+    Object.defineProperty(event, "target", { value: video });
+    shortcuts(event);
+    check(!event.defaultPrevented, "La tecla ofrecida ya tiene un atajo: " + value);
+  }
+
+  doc.querySelector("#bCheer").click();
+  await waitFor(() => doc.querySelector(".cheer-editor"), "editor");
+  doc.querySelector('[data-act="combos"]').click();
+  let editor = doc.querySelector(".combo-editor");
+  const row = editor.querySelector(".cmbrow");
+  row.querySelector(".cmbname").value = "Doble";
+  row.querySelectorAll("[data-ct]").forEach(input => input.checked = true);
+  let select = row.querySelector(".cmbkey");
+  for (const reserved of ["c", "n", "0", "ñ", "?", "a", "g"]) {
+    check(![...select.options].some(option => option.value === reserved), "Tecla reservada disponible: " + reserved);
+  }
+  select.value = "e";
+  select.dispatchEvent(new win.Event("change", { bubbles: true }));
+  editor.querySelector('[data-act="cadd"]').click();
+  editor = doc.querySelector(".combo-editor");
+  let second = editor.querySelectorAll(".cmbrow")[1];
+  check(![...second.querySelector(".cmbkey").options].some(option => option.value === "e"),
+    "Se permite duplicar la tecla E");
+  editor.querySelector(".cmbkey").value = "";
+  editor.querySelector(".cmbkey").dispatchEvent(new win.Event("change", { bubbles: true }));
+  check([...second.querySelector(".cmbkey").options].some(option => option.value === "e"),
+    "No se libera la tecla quitada");
+  editor.querySelector(".cmbkey").value = "e";
+  editor.querySelector(".cmbkey").dispatchEvent(new win.Event("change", { bubbles: true }));
+  second.querySelector(".cmbname").value = "Sin tecla";
+  second.querySelectorAll("[data-ct]").forEach(input => input.checked = true);
+  editor.querySelector('[data-act="csave"]').click();
+  await waitFor(() => doc.querySelector('[data-pick-combo] kbd')?.textContent === "E", "guardar tecla");
+  key("E", doc.querySelector(".cheer-editor"), { shiftKey: true });
+  await waitFor(() => !doc.querySelector(".cmodal"), "aplicar combo al Cheer pendiente");
+  let saved = await details();
+  check(saved.cheers.length === before.cheers.length + 2, "El combo no reutiliza el Cheer pendiente");
+  check(saved.ccombos[0].shortcut === "e" && saved.ccombos[1].shortcut === "", "Teclas no guardadas");
+  check(doc.querySelector('[data-combo-key="e"] kbd').textContent === "E", "Falta la tecla en la barra");
+  check(win.getComputedStyle(doc.querySelector('[data-combo-key="e"] kbd')).color !== "rgb(0, 0, 0)",
+    "La tecla del combo no se distingue sobre el fondo oscuro");
+
+  video.currentTime = 33;
+  key("e");
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === saved.cheers.length + 2,
+    "atajo directo");
+  saved = await details();
+  check(saved.cheers.filter(c => c.t === 33).length === 2, "El atajo no añade ambos tipos en el mismo segundo");
+  key("E", video, { shiftKey: true });
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === saved.cheers.length + 2,
+    "atajo mayúscula");
+  saved = await details();
+  key("e", video, { repeat: true });
+  key("e", video, { ctrlKey: true });
+  key("e", video, { altKey: true });
+  key("e", video, { metaKey: true });
+  const input = doc.createElement("input");
+  doc.body.append(input);
+  key("e", input);
+  await sleep(100);
+  check((await details()).cheers.length === saved.cheers.length, "El atajo actúa al escribir, repetir o usar modificadores");
+  key("0", input);
+  const editable = doc.createElement("div");
+  editable.contentEditable = "true";
+  doc.body.append(editable);
+  key("0", editable);
+  key("0", video, { repeat: true });
+  key("0", video, { ctrlKey: true });
+  key("9");
+  await sleep(100);
+  check((await details()).cheers.length === saved.cheers.length, "El número actúa al escribir, repetir o sin tipo");
+  input.remove();
+  editable.remove();
+  key("1");
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === saved.cheers.length + 1,
+    "Cheer directo con número");
+  saved = await details();
+  check(saved.cheers.some(c => c.t === 33 && c.type === 2), "El número no asigna el tipo y segundo correctos");
+  check(video.currentTime === 33, "El número ha desplazado el vídeo");
+  check(!doc.querySelector(".cmodal"), "El número ha abierto el editor");
+  check(doc.querySelector('[data-ctype="2"]').title.includes("(1)"), "La barra no muestra el atajo directo");
+  doc.querySelector('[data-ctype="1"]').click();
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === saved.cheers.length + 1,
+    "Cheer con botón");
+  saved = await details();
+  check(saved.cheers.some(c => c.t === 33 && c.type === 1), "El botón no asigna el tipo");
+  const typeTwoCount = saved.cheers.filter(c => c.t === 33 && c.type === 2).length;
+  doc.querySelector("#bCheer").click();
+  await waitFor(() => doc.querySelector(".cheer-editor"), "editor de Cheer");
+  key("1", doc.querySelector(".cheer-editor"));
+  await waitFor(() => !doc.querySelector(".cmodal"), "asignar tipo desde el editor");
+  saved = await details();
+  check(saved.cheers.filter(c => c.t === 33 && c.type === 2).length === typeTwoCount + 1,
+    "El número no asigna el Cheer pendiente en el editor");
+
+  doc.querySelector("#bMulti").click();
+  const secondary = await waitFor(() => {
+    const current = doc.querySelector("iframe[data-secondary-watch]");
+    return current?.contentDocument?.querySelector("#vid") ? current : null;
+  }, "multisplit");
+  const secondaryCount = secondary.contentDocument.querySelectorAll("#cheerRow [data-t]").length;
+  const mainCount = (await details()).cheers.length;
+  const secondaryVideo = secondary.contentDocument.querySelector("#vid");
+  win.localStorage.lt_cauto = "1";
+  secondaryVideo.dispatchEvent(new secondary.contentWindow.KeyboardEvent("keydown", {
+    key: "Escape", bubbles: true, cancelable: true,
+  }));
+  check(win.sessionStorage.lt_chold === "1", "ESC desde el secundario no detuvo la cuenta atrás compartida");
+  secondaryVideo.dispatchEvent(new secondary.contentWindow.KeyboardEvent("keydown", {
+    key: "Escape", repeat: true, bubbles: true, cancelable: true,
+  }));
+  check(win.sessionStorage.lt_chold === "1", "Mantener ESC desde el secundario reanuda la cuenta atrás");
+  secondaryVideo.dispatchEvent(new secondary.contentWindow.KeyboardEvent("keydown", {
+    key: "Escape", bubbles: true, cancelable: true,
+  }));
+  check(win.sessionStorage.lt_chold === "0", "ESC desde el secundario no reanudó la cuenta atrás");
+  win.localStorage.lt_cauto = "0";
+  secondaryVideo.dispatchEvent(new secondary.contentWindow.KeyboardEvent("keydown", {
+    key: "E", shiftKey: true, bubbles: true, cancelable: true,
+  }));
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === mainCount + 2,
+    "atajo desde el reproductor secundario");
+  check(secondary.contentDocument.querySelectorAll("#cheerRow [data-t]").length === secondaryCount,
+    "El atajo del secundario no conserva el destino de los atajos existentes");
+  secondaryVideo.dispatchEvent(new secondary.contentWindow.KeyboardEvent("keydown", {
+    key: "e", repeat: true, bubbles: true, cancelable: true,
+  }));
+  key("e", doc.querySelector("#secondaryList"));
+  await sleep(100);
+  check((await details()).cheers.length === mainCount + 2, "Repetición o selector de multisplit activa el combo");
+  secondaryVideo.dispatchEvent(new secondary.contentWindow.KeyboardEvent("keydown", {
+    key: "0", bubbles: true, cancelable: true,
+  }));
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === mainCount + 3,
+    "Cheer numérico desde el secundario");
+  check((await details()).cheers.some(c => c.t === 33 && c.type === 1), "El número no actúa en el reproductor principal");
+  check(secondary.contentDocument.querySelectorAll("#cheerRow [data-t]").length === secondaryCount,
+    "El número ha modificado el reproductor secundario");
+  doc.querySelector("#secondaryClose").click();
+
+  doc.querySelector("#bCheer").click();
+  await waitFor(() => doc.querySelector(".cheer-editor"), "reabrir editor");
+  doc.querySelector('[data-act="combos"]').click();
+  check(doc.querySelector(".cmbkey").value === "e", "No se conserva la tecla al reabrir");
+  doc.querySelector('[data-act="cdel"]').click();
+  check([...doc.querySelector(".cmbkey").options].some(option => option.value === "e"),
+    "Borrar el combo no libera su tecla");
+  doc.querySelector(".cmbkey").value = "e";
+  doc.querySelector(".cmbkey").dispatchEvent(new win.Event("change", { bubbles: true }));
+  doc.querySelector('[data-act="csave"]').click();
+  await waitFor(() => doc.querySelector('[data-pick-combo]')?.textContent.includes("Sin tecla"), "reasignar");
+  doc.querySelector('[data-act="close"]').click();
+  await waitFor(() => !doc.querySelector(".cmodal"), "cerrar");
+  const count = (await details()).cheers.length;
+  key("e");
+  await waitFor(() => doc.querySelectorAll("#cheerRow [data-t]").length === count + 2, "atajo reasignado");
+  check(!errors.length, "Errores: " + errors.join("; "));
+  frame.remove();
+  output.dataset.status = "passed";
+  output.textContent = "Teclas de combos y conflictos: correctos";
+}
+run().catch(error => {
+  output.dataset.status = "failed";
+  output.textContent = error.stack || String(error);
+});
+</script>
+</body>
+</html>

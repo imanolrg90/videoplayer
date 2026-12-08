@@ -42,6 +42,40 @@ class SplitService:
                 pass
         return sorted(names, key=str.lower)
 
+    def _split_folder_dirs(self, folders):
+        app = self.app
+        for ri, base in app.split_dirs():
+            for f in folders:
+                fdir = os.path.join(base, f)
+                if app.is_ico_bak(f) or os.path.dirname(os.path.abspath(fdir)) != os.path.abspath(base) or not os.path.isdir(fdir):
+                    continue
+                yield ri, base, f, fdir
+
+    def split_icons(self, folders):
+        app = self.app
+        icons, errors = {}, []
+        for ri, _, folder, fdir in app._split_folder_dirs(folders):
+            try:
+                with os.scandir(fdir) as entries:
+                    photo_dirs = [e.path for e in entries if e.name.lower() in ("photos", "fotos") and e.is_dir()]
+            except OSError as exc:
+                errors.append("%s: %s" % (fdir, exc))
+                continue
+            urls = []
+            for photo_dir in photo_dirs:
+                try:
+                    with os.scandir(photo_dir) as entries:
+                        for e in entries:
+                            if e.name.lower().endswith(".ico") and e.is_file():
+                                rel = os.path.relpath(e.path, app.ROOTS[ri]).replace("\\", "/")
+                                urls.append("/icon-file/%d/%s" % (ri, quote(rel)))
+                except OSError as exc:
+                    errors.append("%s: %s" % (photo_dir, exc))
+            if urls:
+                # Coincide con el prefijo /smedia/<raíz>/<carpeta> del elemento.
+                icons["/smedia/%d/%s" % (ri, quote(folder, safe=""))] = sorted(urls, key=str.lower)
+        return icons, errors
+
     def toggle_hype_name(self, fname):
         app = self.app
         m = app.HYPE_RE.match(fname)
@@ -124,37 +158,42 @@ class SplitService:
                 c.commit()
         return out
 
-    def split_media(self, folders, top=False, unrev=False, durations=False):
+    def split_media(self, folders, top=False, unrev=False, durations=False, hd=False, compatible=False):
         app = self.app
         items = []
         sv = {r[0]: r[1] for r in app.db().execute("SELECT path, views FROM smviews")}
         sl = {r[0]: r[1] for r in app.db().execute("SELECT path, ts FROM smlikes")}
-        video_durations = {os.path.abspath(r["path"]).lower(): r["duration"]
-                           for r in app.db().execute("SELECT path,duration FROM videos")} if durations else {}
+        video_info = {}
+        resolution = app.resolution_sql(hd)
+        if durations or resolution:
+            query = "SELECT v.path,v.duration FROM videos v" + (" WHERE " + resolution if resolution else "")
+            video_info = {os.path.abspath(r["path"]).lower(): r for r in app.db().execute(query)}
         pending = []
-        for ri, base in app.split_dirs():
-            for f in folders:
-                fdir = os.path.join(base, f)
-                if app.is_ico_bak(f) or os.path.dirname(os.path.abspath(fdir)) != os.path.abspath(base) or not os.path.isdir(fdir):
+        for ri, base, _, fdir in app._split_folder_dirs(folders):
+            for dp, fn, kind, size, mtime in app._split_scan(fdir):
+                if unrev and "rwd" in fn.lower():
                     continue
-                for dp, fn, kind, size, mtime in app._split_scan(fdir):
-                    if unrev and "rwd" in fn.lower():
-                        continue
-                    if top and not re.search(r"(?<![^\W_])top(?![^\W_])", os.path.splitext(fn)[0], re.I):
-                        continue
-                    full = os.path.abspath(os.path.join(dp, fn))
-                    rel = os.path.relpath(full, base).replace("\\", "/")
-                    item = {"k": kind, "u": "/smedia/%d/%s" % (ri, quote(rel)), "n": sv.get(full.lower(), 0)}
-                    if full.lower() in sl:
-                        item["like"] = sl[full.lower()]
-                    if durations and kind == "v":
-                        duration = video_durations.get(full.lower())
-                        if duration and duration > 0:
-                            item["duration"] = duration
-                        else:
-                            item["duration"] = None
-                            pending.append((item, full, size, mtime))
-                    items.append(item)
+                if top and not re.search(r"(?<![^\W_])top(?![^\W_])", os.path.splitext(fn)[0], re.I):
+                    continue
+                full = os.path.abspath(os.path.join(dp, fn))
+                info = video_info.get(full.lower())
+                if resolution and (kind != "v" or not info):
+                    continue
+                if compatible in ("1", True) and kind == "v" and \
+                        os.path.splitext(fn)[1].lower() not in app.VIDEO_EXT - app.ALWAYS_TRANSCODE:
+                    continue
+                rel = os.path.relpath(full, base).replace("\\", "/")
+                item = {"k": kind, "u": "/smedia/%d/%s" % (ri, quote(rel)), "n": sv.get(full.lower(), 0)}
+                if full.lower() in sl:
+                    item["like"] = sl[full.lower()]
+                if durations and kind == "v":
+                    duration = info["duration"] if info else None
+                    if duration and duration > 0:
+                        item["duration"] = duration
+                    else:
+                        item["duration"] = None
+                        pending.append((item, full, size, mtime))
+                items.append(item)
         if pending:
             found = app._split_durations([(full, size, mtime) for _, full, size, mtime in pending])
             for item, full, _, _ in pending:

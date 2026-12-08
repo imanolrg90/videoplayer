@@ -54,6 +54,15 @@ class AutoScanTests(unittest.TestCase):
         self.assertIn(str(new), self.ids())
         self.assertEqual(localtube.status["last_changes"]["added"], 1)
 
+    def test_non_browser_formats_are_indexed_and_transcoded(self):
+        paths = [self.video("chan/video" + ext) for ext in (".vid", ".mkv", ".flv", ".vob")]
+        self.assertTrue(localtube.scan())
+
+        for path in paths:
+            with self.subTest(extension=path.suffix):
+                video = localtube.video_detail(localtube.vid_id(str(path)), "0")["video"]
+                self.assertTrue(video["transcode"])
+
     def test_moved_video_keeps_history_and_old_id_resolves(self):
         src = self.video("chan/a.mp4")
         localtube.scan()
